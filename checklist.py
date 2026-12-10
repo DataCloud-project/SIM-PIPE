@@ -108,9 +108,9 @@ def check_helm_installed(silent=False):
                 print("\nYou can also install helm using brew:")
                 print("brew install helm")
         return False
-    # Check helm version > 3
+    # Check helm version >= 3.7
     result = subprocess.run(
-        ["helm", "version", "--short", "--client"],
+        ["helm", "version", "--short"],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
@@ -118,7 +118,7 @@ def check_helm_installed(silent=False):
     version_re = re.compile(r"^v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)")
     match = version_re.match(version)
 
-    if not match or int(match.group("major")) < 3 or int(match.group("minor")) < 7:
+    if not match or (int(match.group("major")), int(match.group("minor"))) < (3, 7):
         if not silent:
             print("❌ helm version is not 3.7 or higher")
             print("Check https://helm.sh/docs/intro/install/ to upgrade helm")

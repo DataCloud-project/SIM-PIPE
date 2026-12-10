@@ -11,6 +11,7 @@ SIM-PIPE generates and simulates a deployment configuration for the final deploy
 -	Evaluating pipeline step performance by recording and analysing metrics about its execution in order to identify bottlenecks and steps to be optimized
 -	Identification of resource requirements for pipeline by calculating step performance per resource used
 
+**Current release: [0.6.0](https://github.com/DataCloud-project/SIM-PIPE/releases/tag/0.6.0).** All versions are listed on the [releases page](https://github.com/DataCloud-project/SIM-PIPE/releases) and changes in [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick installation
 
@@ -22,11 +23,14 @@ python3 start.py
 ```
 
 What these do:
-- `install.py`: installs prerequisites (Ansible, Docker, k3s on Linux; brew tools on macOS), installs/updates the Helm chart with [charts/simpipe/values.yaml](charts/simpipe/values.yaml), and ensures required secrets using your `KUBECONFIG` (falls back to `~/.kube/config` or `/etc/rancher/k3s/k3s.yaml` when they exist).
-- `start.py`: re-runs installer checks, ensures secrets, and waits for the cluster. On macOS it also starts Colima+Kubernetes; on Linux it expects your cluster reachable via `KUBECONFIG` (no permissions are changed).
+- `install.py`: installs the missing tools and exits early when kubectl, helm and argo are already installed (`--force` runs it anyway).
+  - On Debian/Ubuntu it installs Ansible, then k3s (with its bundled containerd), helm, argo CLI and socat through Ansible. It then prompts for the optional SIM-PIPE secrets (see `secrets_manager.py`) and installs the Helm chart with [charts/simpipe/values.yaml](charts/simpipe/values.yaml). Docker is not installed.
+  - On macOS it installs kubectl, Colima, helm, argo CLI, Docker and docker-buildx with brew.
+- `start.py`: runs `install.py`, starts Colima with Kubernetes on macOS, waits for the cluster, installs or upgrades the Helm chart with [charts/simpipe/values.yaml](charts/simpipe/values.yaml) and waits for the SIM-PIPE pods.
 
 Important:
-- Set `KUBECONFIG` to point to your cluster. The scripts will fall back to `~/.kube/config` or `/etc/rancher/k3s/k3s.yaml` if they exist, but they no longer change kubeconfig permissions or add you to `docker`.
+- Set `KUBECONFIG` to point to your cluster. The scripts fall back to `~/.kube/config` or `/etc/rancher/k3s/k3s.yaml` if they exist.
+- On Linux, k3s writes `/etc/rancher/k3s/k3s.yaml` with mode `0644` and the installer links it to `~/.kube/config`. If that file is not readable, `install.py` asks before running `sudo chmod 644` on it. The scripts do not add you to the `docker` group.
 
 ### Local startup without Keycloak
 If you want to run SIM-PIPE locally without Keycloak, set the following in [charts/simpipe/values.yaml](charts/simpipe/values.yaml):
@@ -56,23 +60,31 @@ python3 forwarding.py
 
 ## Quick Start using the GUI
 
-After starting SIM-PIPE and while running the `python forwarding.py` script, browse to http://localhost:8088/ to access the SIM-PIPE GUI.
+After starting SIM-PIPE and while running the `python3 forwarding.py` script, browse to http://localhost:8088/ to access the SIM-PIPE GUI.
 
 ## Quick Start in command line
 
-Build the hello-world software container image locally:
+Build the hello-world software container image locally. The example uses `imagePullPolicy: Never`, so the image must be in the cluster's own image store.
+
+On macOS with Colima, Kubernetes uses the Docker runtime, so a Docker build is enough:
 
 ```bash
-# Example using Docker
 docker buildx build -t hello-world examples/hello-world
 # or (if the previous command fails)
 docker-buildx build -t hello-world examples/hello-world
 ```
 
+On Linux, k3s uses containerd and `install.py` does not install Docker. Build the image with a Docker installation of your own and import it into k3s:
+
+```bash
+docker buildx build -t hello-world:latest examples/hello-world
+docker save hello-world:latest | sudo k3s ctr images import -
+```
+
 Run the hello-world pipeline:
 
 ```bash
-argo submit --watch examples/hello-world.yaml
+argo submit --watch examples/hello-world/hello-world.yaml
 ```
 
 Check the logs of the hello-world pipeline:
@@ -85,11 +97,17 @@ argo logs @latest
 
 ### macOS Installation
 
-Requires [brew](https://brew.sh/) first. `python3 start.py` will install tools via brew, start Colima with Kubernetes (`simpipe` profile), and then install/upgrade the chart using the bundled values and secrets helper.
+Requires [brew](https://brew.sh/) first. `python3 start.py` installs the tools with brew, starts Colima with Kubernetes in a `simpipe` profile (4 CPUs and 6 GB of memory by default, change with `--cpu` and `--memory`) and installs or upgrades the chart with the bundled values. Colima's `--activate` makes the `simpipe` profile the current Docker and Kubernetes context.
+
+On macOS the scripts do not prompt for the optional Moose API secrets. Create them when you need them with:
+
+```bash
+python3 -c "from secrets_manager import ensure_secrets; ensure_secrets()"
+```
 
 ### Linux (Debian/Ubuntu)
 
-`python3 install.py` installs prerequisites (Ansible, Docker, k3s, helm, argo CLI), ensures SIM-PIPE secrets, and installs/updates the Helm chart using your `KUBECONFIG` (falling back to `~/.kube/config` or `/etc/rancher/k3s/k3s.yaml` if present). `python3 start.py` re-runs checks and waits for pods but does **not** start k3s for you—start it manually if it is down.
+`python3 install.py` installs Ansible, k3s (with containerd), helm, argo CLI and socat, prompts for the optional SIM-PIPE secrets and installs the Helm chart using your `KUBECONFIG` (falling back to `~/.kube/config` or `/etc/rancher/k3s/k3s.yaml` if present). Ansible asks for your sudo password. `python3 start.py` installs or upgrades the chart and waits for the pods, but does **not** start k3s for you. Start it manually if it is down.
 
 If you prefer manual Ansible steps:
 ```bash
@@ -100,25 +118,25 @@ sudo ansible-playbook -i localhost, -c local -b -K ./ansible/install-simpipe.yam
 
 ### Kubernetes Installation
 
-You can install SIM-PIPE on any [Kubernetes](https://kubernetes.io) cluster using the [Helm](https://helm.sh) chart in the `charts/simpipe` folder or a released helm chart using the [oci registry](https://helm.sh/docs/topics/registries/) at `oci://ghcr.io/datacloud-project/sim-pipe`.
+You can install SIM-PIPE on any [Kubernetes](https://kubernetes.io) cluster using the [Helm](https://helm.sh) chart in the `charts/simpipe` folder or a released helm chart using the [oci registry](https://helm.sh/docs/topics/registries/) at `oci://ghcr.io/datacloud-project/simpipe`.
 
 Please note that it is recommended to use a clean Kubernetes cluster for the installation.
 
-SIM-PIPE is been developed and tested on kubernetes `1.27` with the [K3S distribution](http://k3s.io). The default configuration
+SIM-PIPE is developed on the [K3S distribution](http://k3s.io). The default configuration
 uses the `default` namespace and has opiniated settings for [Argo Workflow](https://argoproj.github.io/workflows/) and the various secrets and role bindings.
 
 You may want to change the configuration of the Helm chart to match your needs. If installing manually, create the required secrets first (see `secrets_manager.py`), then apply the chart with the bundled values file:
 
 ```bash
 # Using the latest release
-helm install simpipe oci://ghcr.io/datacloud-project/sim-pipe -f charts/simpipe/values.yaml
+helm install simpipe oci://ghcr.io/datacloud-project/simpipe --version 0.6.0 -f charts/simpipe/values.yaml
 # or using the local folder
 helm install simpipe ./charts/simpipe -f charts/simpipe/values.yaml
 ```
 
 Chart defaults to note (edit in [charts/simpipe/values.yaml](charts/simpipe/values.yaml)):
-- Controller runs on hostNetwork, privileged, port 9000; Argo endpoint `http://simpipe-argo-workflows-server:2746/`.
-- MinIO enabled with default creds `simpipe/simpipe1234`, buckets `artifacts`, `logs`, `registry`.
+- Controller listens on port 9000; Argo endpoint `http://simpipe-argo-workflows-server:2746/`. With `controller.virtualization.enabled: true` (the default) the controller runs privileged with host mounts for `/dev/kvm`, `/dev/net/tun` and `/proc`.
+- MinIO enabled with default creds `simpipe/simpipe1234`, buckets `artifacts`, `logs`, `registry`. It uses the community-maintained `pgsty/minio` image, because MinIO no longer publishes `minio/minio` images.
 - Carbontracker, cadvisor bridge, and Argo Workflows enabled by default. Change or secure before exposing externally.
 
 ### Windows Installation

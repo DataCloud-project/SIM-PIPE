@@ -18,11 +18,6 @@ services = [
         "enabled": False
     },
     {
-        "name": "sftpgo",
-        "ports": [8083, 80],
-        "enabled": False
-    },
-    {
         "name": "argo",
         "fullname": "argo-workflows-server",
         "ports": [8084, 2746],

@@ -14,7 +14,7 @@ controller:
     #pullPolicy: IfNotPresent
     pullPolicy: Always
     # Overrides the image tag whose default is the chart appVersion.
-    tag: "0.6-rc.2"
+    tag: "0.6.0"
 
   imagePullSecrets: []
   nameOverride: ""
@@ -115,7 +115,7 @@ frontend:
     #pullPolicy: IfNotPresent
     pullPolicy: Always
     # Overrides the image tag whose default is the chart appVersion.
-    tag: "0.6-rc.2"
+    tag: "0.6.0"
 
   imagePullSecrets: []
   nameOverride: ""
@@ -416,9 +416,14 @@ argo-events:
 minio:
   enabled: true
   image:
-    repository: minio/minio
-    tag: RELEASE.2024-11-07T00-52-20Z
+    # Community fork of MinIO. MinIO no longer publishes minio/minio images.
+    repository: pgsty/minio
+    tag: RELEASE.2026-08-04T00-00-00Z
     pullPolicy: IfNotPresent
+  # MinIO client used by the init job that creates the buckets.
+  mcImage:
+    repository: pgsty/mc
+    tag: RELEASE.2026-12-07T07-00-00Z
   rootUser: simpipe
   # Obviously placeholder password
   rootPassword: simpipe1234
