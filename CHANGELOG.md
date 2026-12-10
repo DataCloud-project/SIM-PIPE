@@ -6,7 +6,7 @@
 - Optional Keycloak authentication. Leaving `controller.keycloak.oauth2IssuerEndpoint` empty runs without login.
 - API Tokens page and `secrets_manager.py` for the optional API keys.
 - Carbontracker results load in the background and are cached.
-- MinIO and PostgreSQL are part of the chart and use the official images instead of the Bitnami subcharts. sftpgo is removed.
+- MinIO and PostgreSQL are part of the chart instead of the Bitnami subcharts. PostgreSQL uses the official `postgres` image. MinIO uses the community-maintained `pgsty/minio` and `pgsty/mc` images, because MinIO no longer publishes `minio/minio` images. sftpgo is removed.
 - The Linux install script installs k3s with its bundled containerd and no longer installs Docker.
 - Frontend refactoring and ESLint fixes.
 

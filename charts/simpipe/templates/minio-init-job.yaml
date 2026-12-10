@@ -19,7 +19,7 @@ spec:
       restartPolicy: OnFailure
       containers:
       - name: minio-mc
-        image: minio/mc:latest
+        image: {{ .Values.minio.mcImage.repository }}:{{ .Values.minio.mcImage.tag }}
         command:
         - /bin/sh
         - -c

@@ -136,7 +136,7 @@ helm install simpipe ./charts/simpipe -f charts/simpipe/values.yaml
 
 Chart defaults to note (edit in [charts/simpipe/values.yaml](charts/simpipe/values.yaml)):
 - Controller listens on port 9000; Argo endpoint `http://simpipe-argo-workflows-server:2746/`. With `controller.virtualization.enabled: true` (the default) the controller runs privileged with host mounts for `/dev/kvm`, `/dev/net/tun` and `/proc`.
-- MinIO enabled with default creds `simpipe/simpipe1234`, buckets `artifacts`, `logs`, `registry`.
+- MinIO enabled with default creds `simpipe/simpipe1234`, buckets `artifacts`, `logs`, `registry`. It uses the community-maintained `pgsty/minio` image, because MinIO no longer publishes `minio/minio` images.
 - Carbontracker, cadvisor bridge, and Argo Workflows enabled by default. Change or secure before exposing externally.
 
 ### Windows Installation
