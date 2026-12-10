@@ -12,13 +12,12 @@
 	} from '$utils/resource-utils.js';
 	import { selectedProject } from '$stores/stores.js';
 	import { goto } from '$app/navigation';
-	import getDryRunInputFilesizeQuery from '$queries/get_dry_run_input_filesizes.js';
-	import { requestGraphQLClient } from '$lib/graphqlUtils';
-	import { readable_time } from '$lib/time_difference.js';
+	import getDryRunInputFilesizeQuery from '$queries/get-dry-run-input-filesizes.js';
+	import { requestGraphQLClient } from '$lib/graphql-utils.js';
+	import { readable_time } from '$lib/time-difference.js';
 	import { cForm } from '$styles/styles.js';
 	import type { MetricsWithTimeStamps } from '$typesdefinitions';
-	import getDryRunProjectIDQuery from '$queries/get_dry_run_project_id.js';
-	// import { displayAlert } from '$utils/alerts-utils.js';
+	import getDryRunProjectIDQuery from '$queries/get-dry-run-project-id.js';
 
 	export let data;
 
@@ -39,20 +38,24 @@
 	} = {};
 
 	async function gotoDryRuns(): Promise<void> {
-		let projectId = '';
-		if ($selectedProject?.id) projectId = $selectedProject?.id;
-		// if selectedproject in store is null, get the project id from any of the selected runs
-		else {
-			const dryRunId = dryrunsForPrediction[0];
-			const result: {
-				dryRun: {
-					project: { id: string };
-				};
-			} = await requestGraphQLClient(getDryRunProjectIDQuery, { dryRunId });
-			projectId = result.dryRun.project.id;
+		try {
+			let projectId = '';
+			if ($selectedProject?.id) projectId = $selectedProject?.id;
+			// if selectedproject in store is null, get the project id from any of the selected runs
+			else {
+				const dryRunId = dryrunsForPrediction[0];
+				const result: {
+					dryRun: {
+						project: { id: string };
+					};
+				} = await requestGraphQLClient(getDryRunProjectIDQuery, { dryRunId });
+				projectId = result.dryRun.project.id;
+			}
+			// eslint-disable-next-line @typescript-eslint/no-floating-promises
+			goto(`/projects/dryruns/${projectId}`);
+		} catch (error) {
+			console.error('Failed to navigate to dry runs:', error);
 		}
-		// eslint-disable-next-line @typescript-eslint/no-floating-promises
-		goto(`/projects/dryruns/${projectId}`);
 	}
 
 	// for each selected dry run, get the resource analytics (avg, max) per step and per dry run level
@@ -107,11 +110,11 @@
 				// return Number(response.dryRun.argoWorkflow.metadata.annotations.filesize); // There is no filesize in annotations!
 				return totalFileSize;
 			} catch (error) {
-				console.log(error);
+				console.error(error);
 				const title = `Error reading input filesizes for dry run - ${dryRunId}`;
 				const body = 'You will be taken back to the dry runs list on close';
 				//await displayAlert(title, body, 3500);
-				console.log(title, body);
+				console.error(title, body);
 				// eslint-disable-next-line @typescript-eslint/no-floating-promises
 				goto(`/projects/dryruns/${$selectedProject?.id}`);
 			}
@@ -144,7 +147,6 @@
 		}
 
 		const fileSizeData = (await Promise.all(fileSizeDataPromise)) as number[];
-		console.log('fileSizeData', fileSizeData);
 		// await isFileSizeValid(fileSizeData);
 		// initialize var to store prediction estimates
 		maxCpuPredictions = Array<number>(allStepNames.length + 1).fill(0);

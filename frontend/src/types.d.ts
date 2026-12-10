@@ -86,6 +86,15 @@ export type DryRunMetrics = {
 			value: number;
 		}>;
 	};
+	inputArtifacts?: {
+		bucketName?: string;
+		key?: string;
+		name: string;
+		size?: number;
+		url?: string;
+		mooseReport?: string;
+		sotwReportUrl?: string;
+	}[];
 	outputArtifacts: {
 		key: string;
 		name: string;
@@ -95,6 +104,7 @@ export type DryRunMetrics = {
 		mooseReport?: string;
 		sotwReportUrl?: string;
 	}[];
+	carbontracker?: { co2eq: number; energy: number } | null;
 };
 
 export type ArgoWorkflow = {
@@ -182,7 +192,8 @@ export type Bucket = {
 // graphql minio artifacts
 export type Artifact = {
 	name: string;
-	url: string;
+	key?: string;
+	url?: string;
 	size?: number;
 	bucketName?: string;
 	mooseReport?: string;

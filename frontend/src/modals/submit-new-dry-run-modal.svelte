@@ -3,16 +3,16 @@
 	import type { SvelteComponent } from 'svelte';
 
 	import { onMount } from 'svelte';
-	import { requestGraphQLClient } from '$lib/graphqlUtils.js';
+	import { requestGraphQLClient } from '$lib/graphql-utils.js';
 
-	import refreshProjectDetails from '$lib/refresh_runs.js';
-	import createDryRunMutation from '$queries/create_dry_run.js';
-	import allDryRunsQuery from '$queries/get_all_dryruns.js';
+	import refreshProjectDetails from '$lib/refresh-runs.js';
+	import createDryRunMutation from '$queries/create-dry-run.js';
+	import allDryRunsQuery from '$queries/get-all-dryruns.js';
 	import { selectedArtifact, selectedProject } from '$stores/stores.js';
 	import { cBase, cForm, cHeader } from '../styles/styles.js';
 	import type { ArtifactHierarchyType, Project, Resource } from '$typesdefinitions';
 	import ArtifactBrowser from './artifact-browser.svelte';
-	import allResourcesQuery from '$queries/get_all_resources.js';
+	import allResourcesQuery from '$queries/get-all-resources.js';
 	import { displayModal } from '$utils/modal-utils.js';
 
 	let isOverlayOpen = false;
@@ -303,7 +303,6 @@
 	// get modified workflow template with updated template inputs
 	function getModifiedWorkflowTemplate(): any {
 		const newWorkflowTemplate = argoWorkflowTemplate;
-		console.log('newWorkflowTemplate begin', newWorkflowTemplate);
 		newWorkflowTemplate.spec.templates = currentArgoWorkflowTemplates;
 
 		// eslint-disable-next-line @typescript-eslint/no-use-before-define
@@ -341,7 +340,6 @@
 				generateName: `${cleanedPrefix}-newWorkflowTemplate.metadata.generateName-`
 			};
 		}
-		console.log('newWorkflowTemplate', newWorkflowTemplate);
 		return newWorkflowTemplate;
 	}
 
@@ -389,7 +387,11 @@
 						'Input file size exceeded limit (90KB)!',
 						modalStore
 					)
-				: displayModal('Failed to create dry run❌', 'Check dry run inputs!', modalStore));
+				: displayModal(
+						'Failed to create dry run❌',
+						`Error: ${(error as Error).message}`,
+						modalStore
+					));
 		}
 	}
 
@@ -411,7 +413,7 @@
 	let selectedNodeName = 'default';
 	let dryRunNamePrefix = '';
 
-	$: console.log('inputdata', inputdata);
+	// $: console.log('inputdata', inputdata);
 </script>
 
 {#if $modalStore[0]}
@@ -423,7 +425,10 @@
 				{#if loadingAvailableNodes}
 					<p>Loading nodes...</p>
 				{:else if availableNodes.filter((n) => n.status?.toLowerCase() === 'running').length === 0}
-					<p>No running nodes available</p>
+					<p class="text-sm text-surface-400">
+						Node virtualization is not enabled. The dry run will execute on the default cluster
+						node.
+					</p>
 				{:else}
 					<label for="node-select">Select node to execute the dry run:</label>
 					<select id="node-select" bind:value={selectedNodeName}>
@@ -456,7 +461,7 @@
 								</span></label
 							>
 						{/if}
-						{#if Object.keys(templateContainerInputs[task.template] || {}).length > 0}
+						{#if Object.keys(templateContainerInputs[task.template]?.artifacts || {}).length > 0}
 							<br />
 							<!-- svelte-ignore a11y-label-has-associated-control -->
 							<label>Upload Input files </label>

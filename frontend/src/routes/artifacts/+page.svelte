@@ -7,11 +7,11 @@
 	import { buckets as bucketsStore, reactiveBuckets, selectedBucket } from '$stores/stores';
 	import type { ArtifactHierarchyType } from '$typesdefinitions';
 	import Alert from '$lib/modules/alert.svelte';
-	import { requestGraphQLClient } from '$lib/graphqlUtils';
-	import getUploadPresignedUrl from '$queries/get_presigned_url_upload';
-	import deleteArtifactsMutation from '$queries/delete_artifacts';
-	import createBucketMutation from '$queries/create_bucket';
-	import deleteBucketMutation from '$queries/delete_bucket';
+	import { requestGraphQLClient } from '$lib/graphql-utils';
+	import getUploadPresignedUrl from '$queries/get-presigned-url-upload';
+	import deleteArtifactsMutation from '$queries/delete-artifacts';
+	import createBucketMutation from '$queries/create-bucket';
+	import deleteBucketMutation from '$queries/delete-bucket';
 
 	let alertTitle: string = '';
 	let alertMessage: string = '';
@@ -71,29 +71,25 @@
 		return match?.url;
 	}
 
-	// Upload file using presigned url
+	// Upload file using presigned url (fire-and-forget)
 	function uploadFile(file: File, url: string): void {
-		console.log('url:', url);
-		fetch(url, {
-			method: 'PUT',
-			body: file
-		})
-			.then((response) => response.text())
-			.then((data) => {
-				console.log('response:', data);
-				// TODO: these messages should stack somehow in stead of replacing each other.
+		// eslint-disable-next-line no-void
+		void (async () => {
+			try {
+				const response = await fetch(url, { method: 'PUT', body: file });
+				await response.text();
+				// TODO: these messages should stack somehow instead of replacing each other.
 				alertTitle = '👍 Success';
 				alertMessage = `Successfully uploaded file: ${file.name}`;
 				alertVariant = 'variant-ghost-success';
 				alertVisible = true;
-			})
-			.catch((error) => {
-				console.error('error', error);
+			} catch {
 				alertTitle = '👎 Error';
 				alertMessage = `Error uploading file: ${file.name}`;
 				alertVariant = 'variant-filled-error';
 				alertVisible = true;
-			});
+			}
+		})();
 	}
 
 	// Upload artifacts to a given path and a given bucket
@@ -103,8 +99,6 @@
 		uploadPath: string
 	): Promise<void> {
 		let artifactUploadPath: string = '';
-		console.log(uploadPath);
-		console.log(artifactsToUpload);
 		for (const artifact of artifactsToUpload) {
 			// eslint did not like the tenary operator here, so sticking with if else
 			// eslint-disable-next-line unicorn/prefer-ternary
@@ -113,12 +107,19 @@
 			} else {
 				artifactUploadPath = `${uploadPath}/${artifact.name}`;
 			}
-			console.log(`Uploading ${artifact.name} to ${artifactUploadPath}`);
-			const url: { computeUploadPresignedUrl: string } = await requestGraphQLClient(
-				getUploadPresignedUrl,
-				{ bucketName: bucket, key: artifactUploadPath }
-			);
-			uploadFile(artifact, url.computeUploadPresignedUrl);
+			try {
+				const url: { computeUploadPresignedUrl: string } = await requestGraphQLClient(
+					getUploadPresignedUrl,
+					{ bucketName: bucket, key: artifactUploadPath }
+				);
+				uploadFile(artifact, url.computeUploadPresignedUrl);
+			} catch (error) {
+				console.error('Failed to get upload URL:', error);
+				alertTitle = '👎 Error';
+				alertMessage = `Failed to upload ${artifact.name}: ${(error as Error).message}`;
+				alertVariant = 'variant-filled-error';
+				alertVisible = true;
+			}
 		}
 	}
 
@@ -134,10 +135,6 @@
 		}
 		const bucket = $reactiveBuckets.find((b) => b.bucket === $selectedBucket);
 		const bucketsList: string[] = $reactiveBuckets.map((b) => b.bucket);
-		console.log(
-			'bucketsList: %d',
-			bucketsList.map((b) => b)
-		);
 		// TODO: is there a better way to get paths for selected artifacts?
 		const selectedPaths: ArtifactHierarchyType[] = bucket
 			? getSelectedArtifactsAllBuckets().filter((f) => f.isSelected && !f.name.includes('.'))
@@ -163,27 +160,22 @@
 			alertVisible = true;
 			return;
 		}
-		const modalPromise = new Promise((resolve) => {
-			const modal: ModalSettings = {
-				type: 'component',
-				component: 'uploadFileModal',
-				title: 'Upload Artifacts',
-				meta: {
-					path: selectedPaths[0].path,
-					bucket: $selectedBucket as string,
-					buckets: bucketsList
-				},
-				response: (r: { bucket: string; path: string; files: FileList }) => {
-					resolve(uploadArtifactsToPath(r.bucket, r.files, r.path));
-				}
-			};
-			modalStore.trigger(modal);
-		}).then(() => {
-			console.log('uploadFile promise resolved');
-		});
-		modalPromise.catch((error) => {
-			console.log('uploadFile promise error:', error);
-		});
+		const modal: ModalSettings = {
+			type: 'component',
+			component: 'uploadFileModal',
+			title: 'Upload Artifacts',
+			meta: {
+				path: selectedPaths[0].path,
+				bucket: $selectedBucket as string,
+				buckets: bucketsList
+			},
+			response: (r: { bucket: string; path: string; files: FileList }) => {
+				uploadArtifactsToPath(r.bucket, r.files, r.path).catch((error) => {
+					console.error('Upload failed:', error);
+				});
+			}
+		};
+		modalStore.trigger(modal);
 	}
 
 	async function onDownloadArtifacts(): Promise<void> {
@@ -275,7 +267,7 @@
 			} catch (error) {
 				console.error('Error deleting bucket:', error);
 				alertTitle = `👎 Error deleting bucket ${selectedBucket.bucket}`;
-				alertMessage = `${(error as any).response.errors[0].message || ''}`;
+				alertMessage = `${(error as any)?.response?.errors?.[0]?.message ?? (error as Error).message ?? ''}`;
 				alertVariant = 'variant-filled-error';
 				alertVisible = true;
 			}
@@ -295,7 +287,6 @@
 	): Promise<{ message: string; status: number; bucket: string; paths: string[] }> {
 		const bucket = bucketName;
 		const paths = artifactPathsList;
-		console.log(`Request to delete ${paths.join(', ')}, in bucket: ${bucket}`);
 
 		const response = await requestGraphQLClient(deleteArtifactsMutation, {
 			bucketName: bucket,
@@ -303,7 +294,6 @@
 		});
 
 		if (response) {
-			console.log('response:', response);
 			return { message: 'Successfully deleted artifacts', status: 200, bucket, paths };
 		}
 
@@ -321,14 +311,11 @@
 				bucketsList.push(artifact.bucket);
 			}
 		}
-		console.log(`Buckets: ${bucketsList.join(', ')}`);
 		// for each bucket, delete its artifacts
 		const responses: { message: string; status: number; bucket: string; paths: string[] }[] = [];
 		for (const bucket of bucketsList) {
-			console.log(`Deleting artifacts in bucket: ${bucket}`);
 			const bucketArtifacts = artifacts.filter((artifact) => artifact.bucket === bucket);
 			const artifactsPathsList = getAllArtifactPaths(bucketArtifacts);
-			console.log(`Artifacts: ${artifactsPathsList.join(', ')}`);
 			// I think we have to await here.
 			// eslint-disable-next-line no-await-in-loop
 			responses.push(await deleteArtifacts(bucket, artifactsPathsList));
@@ -338,9 +325,7 @@
 
 	// On delete artifacts
 	async function onDeleteArtifacts(): Promise<void> {
-		console.log('Delete Artifacts');
 		const selected = getSelectedArtifactsAllBuckets();
-		console.log('selected:', selected);
 		if (selected.length > 0) {
 			const responses = await deleteArtifactsPerBucket(selected);
 			alertVisible = true; // make the alert visible
@@ -374,8 +359,6 @@
 
 	// Create a new bucket
 	async function createNewBucket(name: string): Promise<void> {
-		console.log(`Creating bucket: ${name} ...`);
-
 		try {
 			const createNewBucketResponse: { createBucket: string } = await requestGraphQLClient(
 				createBucketMutation,
@@ -383,15 +366,13 @@
 					bucketName: name
 				}
 			);
-			console.log('Bucket created:', createNewBucketResponse.createBucket);
 			alertTitle = '👍 Success';
 			alertMessage = `Bucket created: ${createNewBucketResponse.createBucket}`;
 			alertVariant = 'variant-ghost-success';
 			alertVisible = true;
 		} catch (error) {
-			console.error('Error creating bucket:', error);
 			alertTitle = `👎 Error creating bucket ${name}`;
-			alertMessage = `${(error as any).response.errors[0].message || ''}`;
+			alertMessage = `${(error as any)?.response?.errors?.[0]?.message ?? (error as Error).message ?? ''}`;
 			alertVariant = 'variant-filled-error';
 			alertVisible = true;
 		}
@@ -399,7 +380,6 @@
 
 	// On create new bucket
 	async function onCreateNewBucket(): Promise<void> {
-		console.log('Trigger Create New Bucket modal');
 		const modal: ModalSettings = {
 			type: 'component',
 			title: 'Create New Bucket',
@@ -412,15 +392,14 @@
 			// Returns the updated response value
 			response: (response: string) => {
 				createNewBucket(response).catch((error) => {
-					console.log(' error', error);
+					console.error(' error', error);
 				});
 			}
 		};
 		modalStore.trigger(modal);
 	}
 
-	// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
-	function unselectArtifacts(artifacts: ArtifactHierarchyType[]) {
+	function unselectArtifacts(artifacts: ArtifactHierarchyType[]): void {
 		artifacts.forEach((artifact) => {
 			// this is needed to traverse subfolders. Disable eslint rule for this line.
 			// eslint-disable-next-line no-param-reassign
@@ -441,7 +420,6 @@
 
 	// unselect all buckets and all artifacts
 	function unselectAll(): void {
-		console.log('Unselect All');
 		unselectBuckets();
 		for (const bucket of $reactiveBuckets) {
 			unselectArtifacts(bucket.artifacts);
@@ -458,39 +436,31 @@
 			<div class="grid grid-cols-2">
 				<div class="header flex space-x-2 place-self-start">
 					<div>
-						<button on:click={() => onDeleteArtifacts()} title="Delete Artifacts">
+						<button on:click={onDeleteArtifacts} title="Delete Artifacts">
 							<Trash2Icon size="1.5x" />
 						</button>
 					</div>
 					<div>
-						<button on:click={() => unselectAll()} title="Unselect All">
+						<button on:click={unselectAll} title="Unselect All">
 							<XSquareIcon size="1.5x" />
 						</button>
 					</div>
 					<div>
-						<button on:click={() => onUploadArtifact()} title="Upload Artifact">
+						<button on:click={onUploadArtifact} title="Upload Artifact">
 							<UploadIcon size="1.5x" />
 						</button>
 					</div>
 					<div>
-						<button on:click={() => onDownloadArtifacts()} title="Download selected artifacts">
+						<button on:click={onDownloadArtifacts} title="Download selected artifacts">
 							<DownloadIcon size="1.5x" />
 						</button>
 					</div>
 				</div>
 				<div class="place-self-end">
-					<button
-						type="button"
-						class="btn btn-sm variant-filled"
-						on:click={() => onCreateNewBucket()}
-					>
+					<button type="button" class="btn btn-sm variant-filled" on:click={onCreateNewBucket}>
 						<span>Create new bucket</span>
 					</button>
-					<button
-						type="button"
-						class="btn btn-sm variant-filled-warning"
-						on:click={() => onDeleteBucket()}
-					>
+					<button type="button" class="btn btn-sm variant-filled-warning" on:click={onDeleteBucket}>
 						<span>Delete bucket</span>
 					</button>
 				</div>

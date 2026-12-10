@@ -7,12 +7,12 @@
 	import type { Project } from '../../types.js';
 	import { goto } from '$app/navigation';
 	import Timestamp from './dryruns/[dry_run]/timestamp.svelte';
-	import { requestGraphQLClient } from '$lib/graphqlUtils';
-	import allProjectsQuery from '../../queries/get_all_projects.js';
-	import deleteProjectMutation from '../../queries/delete_project.js';
-	import allDryRunsQuery from '../../queries/get_all_dryruns.js';
-	import deleteDryRunMutation from '../../queries/delete_dry_run.js';
-	import deleteWorkflowTemplateMutation from '../../queries/delete_workflow_template.js';
+	import { requestGraphQLClient } from '$lib/graphql-utils.js';
+	import allProjectsQuery from '../../queries/get-all-projects.js';
+	import deleteProjectMutation from '../../queries/delete-project.js';
+	import allDryRunsQuery from '../../queries/get-all-dryruns.js';
+	import deleteDryRunMutation from '../../queries/delete-dry-run.js';
+	import deleteWorkflowTemplateMutation from '../../queries/delete-workflow-template.js';
 	import { displayModal } from '$utils/modal-utils.js';
 
 	const modalStore = getModalStore();
@@ -44,6 +44,7 @@
 			return response.projects;
 		} catch (error) {
 			loadingError = 'Failed to load projects';
+			console.error('error', error);
 			throw error;
 		}
 	};
@@ -131,7 +132,7 @@
 
 	// to disable onclick propogation for checkbox input
 	// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
-	const handleCheckboxClick = (event: any) => {
+	const handleCheckboxClick = (event: MouseEvent) => {
 		event.stopPropagation();
 	};
 
@@ -145,9 +146,6 @@
 		createProjectResponse: { status: number; project: { name: string; id: string }; error: string },
 		createWorkflowResponse: { status: number; name: string; error: string }
 	): Promise<boolean> {
-		console.log('createProjectResponse:', createProjectResponse);
-		console.log('createWorkflowResponse:', createWorkflowResponse);
-
 		if (createProjectResponse.status === 200 && createProjectResponse.project.id !== 'none') {
 			await (createWorkflowResponse.status === 200 && createWorkflowResponse.name !== 'none'
 				? displayModal(
@@ -160,16 +158,18 @@
 						`Project "${createProjectResponse.project.name}" was created successfully, but Workflow template "${createWorkflowResponse.name}" failed to be created.`,
 						modalStore
 					));
-			await requestGraphQLClient<{ projects: Project[] }>(allProjectsQuery).then((response) => {
-				reactiveProjectsList = response.projects;
-				$projectsList = response.projects;
-			});
+			await requestGraphQLClient<{ projects: Project[] }>(allProjectsQuery)
+				.then((response) => {
+					reactiveProjectsList = response.projects;
+					$projectsList = response.projects;
+				})
+				.catch((error) => {
+					console.error('Failed to refresh projects after creation:', error);
+				});
 		} else {
 			const errorMessages: string[] = [];
 			const projectMessage = extractErrorMessage(createProjectResponse.error);
 			const workflowMessage = extractErrorMessage(createWorkflowResponse.error);
-			console.log('Extracted project error message:', projectMessage);
-			console.log('Extracted workflow error message:', workflowMessage);
 			if (projectMessage) errorMessages.push(projectMessage);
 			if (workflowMessage) errorMessages.push(workflowMessage);
 			const errorBody =
@@ -180,7 +180,6 @@
 	}
 
 	function onCreateNewProject(): void {
-		console.log('onCreateNewProject');
 		const modalPromise = new Promise<boolean>((resolve) => {
 			const modal: ModalSettings = {
 				type: 'component',
@@ -202,9 +201,13 @@
 		}).then(async () => {
 			await refreshProjects();
 		});
-		modalPromise.catch((error) => {
-			// eslint-disable-next-line @typescript-eslint/no-floating-promises
-			displayModal('Error creating project', 'Error creating project', modalStore);
+		modalPromise.catch(async (error) => {
+			console.error('Error creating project:', error);
+			await displayModal(
+				'Error creating project',
+				`Error creating project: ${(error as Error).message}`,
+				modalStore
+			);
 		});
 	}
 
@@ -225,7 +228,6 @@
 		const template = project.workflowTemplates[0].argoWorkflowTemplate;
 		const templateName = template?.metadata.name;
 		const url = `/templates/${templateName}`;
-		console.log(`Navigating to: ${url}`);
 		// eslint-disable-next-line @typescript-eslint/no-floating-promises
 		goto(url);
 	}
@@ -260,11 +262,7 @@
 				<h1>Projects</h1>
 				<div class="flex flex-row justify-end p-5 space-x-1">
 					<div>
-						<button
-							type="button"
-							class="btn btn-sm variant-filled"
-							on:click={() => onCreateNewProject()}
-						>
+						<button type="button" class="btn btn-sm variant-filled" on:click={onCreateNewProject}>
 							<span>Create</span>
 						</button>
 					</div>
@@ -272,7 +270,7 @@
 						<button
 							type="button"
 							class="btn btn-sm variant-filled-warning"
-							on:click={() => onDeleteSelected()}
+							on:click={onDeleteSelected}
 						>
 							<span>Delete</span>
 						</button>

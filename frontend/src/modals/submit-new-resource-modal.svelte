@@ -1,20 +1,18 @@
 <script lang="ts">
-	import { getModalStore, type ModalSettings } from '@skeletonlabs/skeleton';
+	import { getModalStore } from '@skeletonlabs/skeleton';
 	import type { SvelteComponent } from 'svelte';
 
-	import { requestGraphQLClient } from '$lib/graphqlUtils.js';
+	import { requestGraphQLClient } from '$lib/graphql-utils.js';
 
 	import { cBase, cForm, cHeader } from '$styles/styles.js';
-	import createResourceMutation from '$queries/create_resource.js';
-	import refreshVMNodesDetails from '$lib/refresh_vmnodes.js';
+	import createResourceMutation from '$queries/create-resource.js';
+	import refreshVMNodesDetails from '$lib/refresh-vmnodes.js';
 	import { resourcesList } from '$stores/stores.js';
 	import type { Resource } from '$typesdefinitions';
-	import allResourcesQuery from '$queries/get_all_resources.js';
-	import { displayModal } from '$utils/modal-utils.js';
+	import allResourcesQuery from '$queries/get-all-resources.js';
+	import { displayModal, displayErrorDetailModal } from '$utils/modal-utils.js';
 
 	export let parent: SvelteComponent;
-	// eslint-disable-next-line svelte/valid-compile
-	export let response: (result: any) => void;
 
 	const modalStore = getModalStore();
 
@@ -44,7 +42,7 @@
 		};
 
 		try {
-			requestGraphQLClient(createResourceMutation, createResourceMutationVariables);
+			await requestGraphQLClient(createResourceMutation, createResourceMutationVariables);
 
 			modalStore.close();
 
@@ -61,9 +59,10 @@
 			await displayModal('New node ready!', 'New node is ready to be used!', modalStore);
 			modalStore.clear();
 		} catch (error) {
-			await displayModal(
-				'Error',
-				`An error occurred while creating the new node: ${(error as Error).message}`,
+			modalStore.close();
+			await displayErrorDetailModal(
+				'Error creating node ⚠️',
+				`An error occurred while creating the new node:\n${(error as Error).message}`,
 				modalStore
 			);
 			modalStore.clear();

@@ -4,7 +4,10 @@
 	import { ArrowRightIcon } from 'svelte-feather-icons';
 	import { onMount } from 'svelte';
 	import { clickedProjectId } from '$stores/stores';
-	import { getWorkflowTemplate, getWorkflowTemplateFromDryRun } from '$lib/getWorkflowTemplate';
+	import {
+		getWorkflowTemplate,
+		getWorkflowTemplateFromDryRun
+	} from '$lib/get-workflow-template.js';
 	import { goto } from '$app/navigation';
 
 	export let data;
@@ -26,17 +29,16 @@
 			// project = data.workflowTemplate.project;
 			requestsComplete = true;
 		} catch (error) {
-			console.log('failed to fetch workflow template data from project:', error);
+			console.error('failed to fetch workflow template data from project:', error);
 			try {
 				const response = await getWorkflowTemplateFromDryRun(templateName);
 				// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-				console.log('getWorkflowTemplateFromDryRun', response);
 				workflow = response.dryRun.argoWorkflow;
 				// workflow_name = data.dryRun.id;
 				// project = data.dryRun.project;
 				requestsComplete = true;
 			} catch (error) {
-				console.log('failed to fetch workflow template data from dry run:', error);
+				console.error('failed to fetch workflow template data from dry run:', error);
 				// eslint-disable-next-line @typescript-eslint/no-floating-promises
 				goto('/404');
 			}

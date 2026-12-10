@@ -55,6 +55,17 @@ export async function computePresignedGetUrl(
   return await minioPublicClient.presignedGetObject(bucketName, objectName, expire);
 }
 
+// check if an object (artifact) exists — avoids returning a presigned URL for missing objects
+export async function objectExists(objectName: string, _bucketName?: string): Promise<boolean> {
+  const bucketName = _bucketName || minioBucketName;
+  try {
+    await minioInternalClient.statObject(bucketName, objectName);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // get the object (artifact) size
 export async function getObjectSize(objectName: string, _bucketName: string): Promise<number> {
   const bucketName = _bucketName || minioBucketName;
@@ -62,30 +73,6 @@ export async function getObjectSize(objectName: string, _bucketName: string): Pr
   return stat.size;
 }
 
-// get all objects (artifacts) in a bucket -- default bucket is minioBucketName
-/*
-export async function listAllObjects(
-  _bucketName: string): Promise<BucketItem[]> {
-  const bucketName = _bucketName || minioBucketName;
-  // console.log("bucketName: ",bucketName);
-  const stream = minioInternalClient.listObjectsV2(bucketName, '', true);
-  // const stream = minioInternalClient.listObjects(bucketName, '', true);
-  const objects: BucketItem[] = [];
-  return new Promise((resolve, reject) => {
-    stream.on('data', (object) => {
-      objects.push(object);
-    });
-    stream.on('end', () => {
-      resolve(objects);
-    });
-    stream.on('error', (error) => {
-      // eslint-disable-next-line no-console
-      console.error(error);
-      reject(error);
-    });
-  });
-}
-*/
 // get all objects (artifacts) in a bucket -- default bucket is minioBucketName
 export async function listAllObjects(
   _bucketName?: string): Promise<ArtifactItem[]> {
@@ -152,12 +139,27 @@ export async function listAllBuckets(): Promise<BucketItemFromList[]> {
   return await minioInternalClient.listBuckets();
 }
 
-// check if a bucket exists
-/* -- not currently used
-export async function bucketExists(bucketName: string): Promise<boolean> {
-  return await minioInternalClient.bucketExists(bucketName);
+const SIMPIPE_USER_TAG = 'simpipe-user';
+
+// Tag a bucket with the owner's Keycloak sub so we can enforce per-user isolation.
+export async function setBucketUserTag(bucketName: string, userSub: string): Promise<void> {
+  await (minioInternalClient as unknown as {
+    setBucketTagging: (bucket: string, tags: Record<string, string>) => Promise<void>
+  }).setBucketTagging(bucketName, { [SIMPIPE_USER_TAG]: userSub });
 }
-*/
+
+// Return the owner sub stored in the bucket's tags, or undefined if none is set.
+export async function getBucketUserTag(bucketName: string): Promise<string | undefined> {
+  try {
+    const tags = await (minioInternalClient as unknown as {
+      getBucketTagging: (bucket: string) => Promise<{ Key: string; Value: string }[]>
+    }).getBucketTagging(bucketName);
+    return tags.find((t) => t.Key === SIMPIPE_USER_TAG)?.Value;
+  } catch {
+    // Bucket may not have tagging configured (e.g. system buckets) — treat as unowned.
+    return undefined;
+  }
+}
 
 // create bucket
 export async function createBucket(bucketName: string): Promise<string> {
@@ -215,13 +217,6 @@ export async function setMooseReportForArtifact(
   const bucketName = _bucketName || minioBucketName;
   const reportKey = `${objectName}${MOOSE_REPORT_SUFFIX}`;
   try {
-    // eslint-disable-next-line no-console
-    console.log('[Moose] Saving report to Minio', {
-      bucketName,
-      objectName,
-      reportKey,
-      reportLength: report.length,
-    });
     await minioInternalClient.putObject(bucketName, reportKey, report);
   } catch (error) {
     // eslint-disable-next-line no-console
@@ -243,13 +238,6 @@ export async function setSotwReportForArtifact(
   const bucketName = _bucketName || minioBucketName;
   const reportKey = `${objectName}${SOTW_REPORT_SUFFIX}`;
   try {
-    // eslint-disable-next-line no-console
-    console.log('[SoTW] Saving SoTW CSV to Minio', {
-      bucketName,
-      objectName,
-      reportKey,
-      length: csv.length,
-    });
     await minioInternalClient.putObject(bucketName, reportKey, csv, {
       'Content-Type': 'text/csv; charset=utf-8',
     });

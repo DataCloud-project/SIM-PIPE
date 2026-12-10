@@ -2,9 +2,9 @@
 	import { onMount, onDestroy } from 'svelte';
 	import DAG from './dag.svelte';
 	import Plot from './plot.svelte';
-	import { requestGraphQLClient } from '$lib/graphqlUtils';
-	import { getWorkflowTemplate } from '$lib/getWorkflowTemplate';
-	import getScalingLawsFromNodesMetricsQuery from '$queries/get_scaling_laws_from_nodes_metrics';
+	import { requestGraphQLClient } from '$lib/graphql-utils';
+	import { getWorkflowTemplate } from '$lib/get-workflow-template';
+	import getScalingLawsFromNodesMetricsQuery from '$queries/get-scaling-laws-from-nodes-metrics';
 	import { extractNodesAndLinks2 } from './helpers';
 	import type { Node, Link } from './helpers';
 	import type { AggregatedNodesMetrics } from '$typesdefinitions';
@@ -14,7 +14,6 @@
 	let links: Link[] = [];
 	const dataX = [1, 2]; // TODO: temporary data - to be replaced with fileSize as default.
 	const regressionMethod = 'linear';
-	// const regressionMethod = 'power';
 	let nodesMetrics: AggregatedNodesMetrics[] = [];
 	const dryRunIds = ['health-data-pipeline-tsz25', 'health-data-pipeline-lgd6s'];
 
@@ -48,35 +47,33 @@
 	): Promise<AggregatedNodesMetrics[]> {
 		const variables = { dryRunIds, dataX, regressionMethod };
 		const response = await requestGraphQLClient(getScalingLawsFromNodesMetricsQuery, variables);
-		// console.log('response', response);
 		return response.computeScalingLawsFromNodesMetrics;
 	}
 
 	onMount(async (): Promise<void> => {
-		// TODO: continue here!
-		const workflow = await getWorkflowTemplate(workflowName);
-		console.log('workflow', workflow.workflowTemplate);
-		({ nodes, links } = extractNodesAndLinks2(workflow.workflowTemplate));
+		try {
+			// TODO: continue here!
+			const workflow = await getWorkflowTemplate(workflowName);
+			({ nodes, links } = extractNodesAndLinks2(workflow.workflowTemplate));
 
-		updatepageWidth();
+			updatepageWidth();
 
-		nodesMetrics = await getAggregatedNodesMetrics(dryRunIds, dataX, regressionMethod);
-		nodesMetricsLoaded = true;
+			nodesMetrics = await getAggregatedNodesMetrics(dryRunIds, dataX, regressionMethod);
+			nodesMetricsLoaded = true;
 
-		window.addEventListener('resize', updatepageWidth);
+			window.addEventListener('resize', updatepageWidth);
+		} catch (error) {
+			console.error('Failed to load analytics data:', error);
+		}
+	});
 
-		onDestroy(() => {
-			window.removeEventListener('resize', updatepageWidth);
-		});
+	onDestroy(() => {
+		window.removeEventListener('resize', updatepageWidth);
 	});
 
 	$: if (pageWidthUpdated) {
 		// This will trigger reactivity and re-render the DAG component
 		pageWidthUpdated = false;
-		console.log('pageWidthUpdated', pageWidth);
-	}
-	$: if (nodesMetricsLoaded) {
-		console.log('nodesMetrics', nodesMetrics);
 	}
 </script>
 

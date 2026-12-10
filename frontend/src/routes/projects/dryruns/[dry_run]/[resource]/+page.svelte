@@ -3,34 +3,24 @@
 	import { ProgressBar, CodeBlock, getModalStore } from '@skeletonlabs/skeleton';
 	import { AlertTriangleIcon, ZoomInIcon } from 'svelte-feather-icons';
 	import { filesize } from 'filesize';
-	import type { ModalSettings } from '@skeletonlabs/skeleton';
-	import getDryRunMetricsQuery from '$queries/get_dry_run_metrics.js';
-	import getProjectQuery from '$queries/get_project';
-	import getDryRunPhaseResultsQuery from '$queries/get_dry_run_phase_results';
-	import getDryRunQuery from '$queries/get_selected_project';
-	import getCarbontrackerDataQuery from '$queries/get_carbontracker_metrics';
-	import { requestGraphQLClient } from '$lib/graphqlUtils';
+	import getDryRunMetricsQuery from '$queries/get-dry-run-metrics.js';
+	import getProjectQuery from '$queries/get-project';
+	import getDryRunPhaseResultsQuery from '$queries/get-dry-run-phase-results';
+	import getDryRunQuery from '$queries/get-selected-project';
+	import getCarbontrackerDataQuery from '$queries/get-carbontracker-metrics';
+	import { requestGraphQLClient } from '$lib/graphql-utils';
 	import { goto } from '$app/navigation';
 	import Plot from './plot.svelte';
 	import Mermaid from './mermaid.svelte';
 	import { colors } from './Config.js';
 	import { stepsList, selectedProjectName, selectedDryRunName } from '$stores/stores';
 	import Legend from './legend.svelte';
-	import { getMetricsUsageUtils, displayStepDuration } from '$utils/resource-utils';
+	import { getMetricsUsageUtils, displayStepDuration, truncateString } from '$utils/resource-utils';
 	import type { DryRunMetrics, DryRun, MetricsWithTimeStamps, Artifact } from '$typesdefinitions';
-	import getMooseAnalysisQuery from '$queries/get_moose_analysis.js';
-	import setMooseReportMutation from '$queries/set_moose_report.js';
+	import getMooseAnalysisQuery from '$queries/get-moose-analysis.js';
+	import setMooseReportMutation from '$queries/set-moose-report.js';
+	import storeCarbontrackerDataMutation from '$queries/store-carbontracker-data.js';
 	import { displayModal } from '$utils/modal-utils.js';
-
-	// Extended type to include carbontracker data
-	interface ExtendedDryRunMetrics extends DryRunMetrics {
-		carbontracker?: {
-			fetchCarbontrackerData?: {
-				co2eq: number;
-				energy: number;
-			};
-		};
-	}
 
 	type MooseEntity = { text: string; type_id: string; confidence: number };
 
@@ -45,6 +35,7 @@
 	export let data;
 
 	let loadingFinished = false;
+	let carbontrackerLoading = false;
 	// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
 	let loadingError: unknown | undefined;
 	let workflow: { workflowTemplates: { argoWorkflowTemplate: { spec: { templates: any[] } } }[] };
@@ -53,8 +44,7 @@
 
 	let mermaidCode = [];
 	let diagram: string;
-	$: diagram = diagram;
-	let selectedProject: { name: string; id: string };
+	let selectedProject: { name: string; id: string } | undefined;
 	let logs: { [x: string]: string } = {};
 
 	let cumulativeCpuData: { [key: string]: MetricsWithTimeStamps } = {};
@@ -70,8 +60,8 @@
 	let allStepNames: string[] = [];
 
 	$: selectedStep = 'Total';
-	let reactiveStepsList: ExtendedDryRunMetrics[];
-	$: reactiveStepsList = ($stepsList as ExtendedDryRunMetrics[]) || [];
+	let reactiveStepsList: DryRunMetrics[];
+	$: reactiveStepsList = ($stepsList as DryRunMetrics[]) || [];
 
 	function gotoOverview(): void {
 		selectedStep = 'Total';
@@ -137,12 +127,12 @@
 
 		if (reactiveStepsList) {
 			reactiveStepsList.forEach((step) => {
-				if (step.carbontracker?.fetchCarbontrackerData) {
-					if (step.carbontracker.fetchCarbontrackerData.co2eq) {
-						co2Sum += step.carbontracker.fetchCarbontrackerData.co2eq;
+				if (step.carbontracker) {
+					if (step.carbontracker.co2eq) {
+						co2Sum += step.carbontracker.co2eq;
 					}
-					if (step.carbontracker.fetchCarbontrackerData.energy) {
-						energySum += step.carbontracker.fetchCarbontrackerData.energy;
+					if (step.carbontracker.energy) {
+						energySum += step.carbontracker.energy;
 					}
 				}
 			});
@@ -237,16 +227,19 @@
 		);
 
 		const selectedProjectResponse = await dryRunPromise;
-		if (!selectedProjectResponse.dryRun?.project) {
-			throw new Error('Project not found');
+		selectedProject = selectedProjectResponse.dryRun?.project ?? undefined;
+		if (selectedProject) {
+			selectedProjectName.set(selectedProject.name);
 		}
-		selectedProject = selectedProjectResponse.dryRun.project;
-		selectedProjectName.set(selectedProject.name);
 		selectedDryRunName.set(dryRunId);
 
-		const workflowPromise = requestGraphQLClient<any>(getProjectQuery, {
-			projectId: selectedProject.id
-		});
+		// Only fetch workflow templates when the project is accessible; a missing
+		// project should not prevent metrics from loading.
+		const workflowPromise = selectedProject
+			? requestGraphQLClient<any>(getProjectQuery, { projectId: selectedProject.id }).catch(
+					() => undefined
+				)
+			: Promise.resolve(undefined);
 
 		const [workflowResponse, dryrunResponse, metricsResponse] = await Promise.all([
 			workflowPromise,
@@ -276,47 +269,16 @@
 		currentNetworkData = result.currentNetworkData;
 		logs = result.logs;
 
-		const carbontrackerData: Array<{
-			nodeId: string;
-			stepName: string;
-			carbonData: { fetchCarbontrackerData?: { co2eq: number; energy: number } } | undefined;
-		}> = await Promise.all(
-			metrics
-				.filter((step) => step.type === 'Pod')
-				.map(async (step) => ({
-					nodeId: step.id,
-					stepName: step.displayName,
-					carbonData: await getCarbontrackerDataResponse(step.metrics.cpuUsageSecondsTotal)
-				}))
-		);
-
-		// Merge carbontracker data with stepsList
-		$stepsList = $stepsList.map((step) => {
-			const carbonData = carbontrackerData.find((carbon) => carbon.nodeId === step.id);
-			return {
-				...step,
-				carbontracker: carbonData ? carbonData.carbonData : undefined
-			};
-		});
-
 		const responses = {
-			workflow: workflowResponse.project,
+			workflow: workflowResponse?.project ?? undefined,
 			dryrun: dryrunResponse,
 			metrics,
 			allstepnames: allStepNames,
-			selectedDryRunName: $selectedDryRunName,
-			carbontrackerData
+			selectedDryRunName: $selectedDryRunName
 		};
 
 		return responses;
 	};
-
-	function truncateString(word: string, maxLength: number): string {
-		if (word.length > maxLength) {
-			return `${word.slice(0, maxLength)}..`;
-		}
-		return word;
-	}
 
 	function generateRandomString(): string {
 		let result = '';
@@ -395,6 +357,10 @@
 	async function buildDiagram(): Promise<boolean> {
 		let diagramFinished = false;
 		mermaidCode = []; // clear mermaidCode
+		if (!workflow) {
+			diagramFinished = true;
+			return diagramFinished;
+		}
 		mermaidCode.push(`graph ${graphOrientation};`);
 		const templates = workflow.workflowTemplates?.[0]?.argoWorkflowTemplate?.spec?.templates ?? [];
 		for (const template of templates) {
@@ -552,6 +518,62 @@
 			: { title: `${selectedStep}`, data };
 	};
 
+	async function loadCarbontrackerData(metrics: DryRunMetrics[]): Promise<void> {
+		const terminalPhases = new Set(['Succeeded', 'Failed', 'Error', 'Omitted', 'Skipped']);
+		// Only fetch for completed steps that don't already have cached annotation data
+		const stepsNeedingFetch = metrics
+			.filter((step) => step.type === 'Pod')
+			.filter((step) => terminalPhases.has(step.phase))
+			.filter((step) => {
+				const existing = ($stepsList as DryRunMetrics[])?.find((s) => s.id === step.id);
+				return !existing?.carbontracker;
+			});
+
+		if (stepsNeedingFetch.length === 0) return;
+
+		carbontrackerLoading = true;
+		try {
+			const carbontrackerData = await Promise.all(
+				stepsNeedingFetch.map(async (step) => ({
+					nodeId: step.id,
+					stepName: step.displayName,
+					carbonData: await getCarbontrackerDataResponse(step.metrics.cpuUsageSecondsTotal)
+				}))
+			);
+
+			// Normalise to the flat { co2eq, energy } shape used by the annotation
+			const toStore = carbontrackerData
+				.filter((item) => item.carbonData?.fetchCarbontrackerData)
+				.map((item) => ({
+					nodeId: item.nodeId,
+					co2eq: item.carbonData!.fetchCarbontrackerData!.co2eq,
+					energy: item.carbonData!.fetchCarbontrackerData!.energy
+				}));
+
+			// Update the in-memory stepsList
+			$stepsList = $stepsList?.map((step) => {
+				const match = toStore.find((item) => item.nodeId === step.id);
+				if (!match) return step;
+				return { ...step, carbontracker: { co2eq: match.co2eq, energy: match.energy } };
+			});
+
+			// Persist to the Argo Workflow annotation so future loads skip this step
+			if (toStore.length > 0) {
+				const dryRunId = data.resource as string;
+				try {
+					await requestGraphQLClient(storeCarbontrackerDataMutation, {
+						dryRunId,
+						data: toStore
+					});
+				} catch {
+					// Persistence failure is non-fatal; values are still shown in the UI
+				}
+			}
+		} finally {
+			carbontrackerLoading = false;
+		}
+	}
+
 	onMount(async () => {
 		try {
 			const getDataResponse = await getData();
@@ -560,6 +582,9 @@
 			await buildDiagram();
 			computePipelineDuration();
 			loadingFinished = true;
+			// Load carbontracker data in the background after the page is visible
+			// eslint-disable-next-line no-void
+			void loadCarbontrackerData(getDataResponse.metrics);
 		} catch (error) {
 			loadingError = error;
 		}
@@ -571,7 +596,6 @@
 		attempt_rerun = false
 	): Promise<void> {
 		selectedArtifact = artifact;
-		let results: { entities?: MooseEntity[] }[] | undefined;
 
 		// Decide whether this call should persist the report server-side.
 		// - First run (no existing mooseReport): save by default.
@@ -584,11 +608,22 @@
 				'Awaiting response from API...',
 				modalStore
 			);
-			const response = await requestGraphQLClient<{ result: string }>(getMooseAnalysisQuery, {
-				artifactUrl: artifact.url,
-				stepStartedAt: stepStartedAt ?? undefined,
-				save: !!shouldSaveOnServer
-			});
+			let response: { result: string };
+			try {
+				response = await requestGraphQLClient<{ result: string }>(getMooseAnalysisQuery, {
+					artifactUrl: artifact.url,
+					stepStartedAt: stepStartedAt ?? undefined,
+					save: !!shouldSaveOnServer
+				});
+			} catch (error) {
+				console.error('Moose analysis request failed:', error);
+				await displayModal(
+					'Moose API request failed⚠️',
+					`Error: ${error instanceof Error ? error.message : String(error)}`,
+					modalStore
+				);
+				return;
+			}
 			latestMooseReportJson = response.result;
 			hasUnsavedMooseReport = !shouldSaveOnServer;
 			const job = JSON.parse(response.result) as {
@@ -647,10 +682,20 @@
 	async function saveMooseReport(): Promise<void> {
 		if (!selectedArtifact || !latestMooseReportJson) return;
 		try {
-			const url = new URL(selectedArtifact.url);
-			const pathParts = url.pathname.replace(/^\/+/, '').split('/');
-			const bucketName = pathParts.shift()!;
-			const objectName = pathParts.join('/');
+			// Prefer key+bucketName from the artifact object if available (avoids URL parsing)
+			let bucketName: string;
+			let objectName: string;
+			if (selectedArtifact.key && selectedArtifact.bucketName) {
+				bucketName = selectedArtifact.bucketName;
+				objectName = selectedArtifact.key;
+			} else if (selectedArtifact.url) {
+				const url = new URL(selectedArtifact.url);
+				const pathParts = url.pathname.replace(/^\/+/, '').split('/');
+				bucketName = pathParts.shift()!;
+				objectName = pathParts.join('/');
+			} else {
+				throw new Error('Artifact has no key or URL; cannot save report');
+			}
 
 			await requestGraphQLClient(setMooseReportMutation, {
 				bucketName,
@@ -797,8 +842,9 @@
 								<th>CO2 [<span class="lowercase">g</span>]</th>
 								<th>Energy [<span class="lowercase">k</span>Wh]</th>
 								<th>Status</th>
+								<th class="output-col">Input</th>
 								<th class="output-col">Output</th>
-								<th>Data Analysis</th>
+								<th class="output-col data-analysis-col">Data Analysis</th>
 							</tr>
 						</thead>
 						<tbody>
@@ -814,20 +860,43 @@
 									</td>
 									<td>{displayStepDuration(step)}</td>
 									<td>
-										{#if step.carbontracker?.fetchCarbontrackerData?.co2eq}
-											{step.carbontracker.fetchCarbontrackerData.co2eq.toFixed(3)}
+										{#if step.carbontracker?.co2eq}
+											{step.carbontracker.co2eq.toFixed(3)}
+										{:else if carbontrackerLoading}
+											<span
+												class="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full opacity-50 animate-[spin_2s_linear_infinite]"
+												title="Calculating..."
+											></span>
 										{:else}
 											-
 										{/if}
 									</td>
 									<td>
-										{#if step.carbontracker?.fetchCarbontrackerData?.energy}
-											{step.carbontracker.fetchCarbontrackerData.energy.toFixed(6)}
+										{#if step.carbontracker?.energy}
+											{step.carbontracker.energy.toFixed(6)}
+										{:else if carbontrackerLoading}
+											<span
+												class="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full opacity-50 animate-[spin_2s_linear_infinite]"
+												title="Calculating..."
+											></span>
 										{:else}
 											-
 										{/if}
 									</td>
 									<td>{step.phase}</td>
+									<td class="output-col" on:click|stopPropagation={() => {}}>
+										{#if step.inputArtifacts?.length}
+											{#each step.inputArtifacts ?? [] as artifact}
+												{#if artifact.url}
+													<a href={artifact.url} class="output-link">{artifact.name}</a>
+												{:else}
+													<span class="output-link">{artifact.name}</span>
+												{/if}
+											{/each}
+										{:else}
+											<p>-</p>
+										{/if}
+									</td>
 									<td class="output-col">
 										{#if step.outputArtifacts?.length > 1}
 											{#each step.outputArtifacts as artifact}
@@ -839,27 +908,66 @@
 											<p>-</p>
 										{/if}
 									</td>
-									<td>
-										{#if step.outputArtifacts?.length > 1}
-											<button
-												type="button"
-												class={`px-3 py-1 rounded border text-xs font-normal cursor-pointer hover:border-slate-400 ${
-													step.outputArtifacts?.length > 1 && !step.outputArtifacts[0]?.mooseReport
-														? 'bg-amber-100 border-amber-300 text-amber-800 hover:bg-amber-150'
-														: 'bg-emerald-100 border-emerald-300 text-emerald-800 hover:bg-emerald-150'
-												}`}
-												on:click|stopPropagation={() =>
-													onAnalyze(step.outputArtifacts[0], step.startedAt)}
-											>
-												{#if step.outputArtifacts?.length > 1 && !step.outputArtifacts[0]?.mooseReport}
-													Run data analysis
-												{:else}
-													View saved report
-												{/if}
-											</button>
-										{:else}
-											-
-										{/if}
+									<td class="output-col data-analysis-col" on:click|stopPropagation={() => {}}>
+										{#each [step] as s}
+											{@const inputAnalysable = (s.inputArtifacts ?? []).filter(
+												(a) => a.url || a.key
+											)}
+											{@const outputAnalysable =
+												s.outputArtifacts?.length > 1
+													? s.outputArtifacts.filter((a) => a.name !== 'main-logs')
+													: []}
+											{#if inputAnalysable.length === 0 && outputAnalysable.length === 0}
+												-
+											{:else}
+												<div class="flex gap-2">
+													<div class="w-1/2 min-w-0">
+														{#if inputAnalysable.length > 0}
+															<p
+																class="text-[10px] font-semibold uppercase tracking-wide opacity-50 mb-1"
+															>
+																Input
+															</p>
+															{#each inputAnalysable as artifact}
+																<button
+																	type="button"
+																	class={`mb-1 w-full text-left px-2 py-1 rounded border text-xs font-normal cursor-pointer hover:border-slate-400 ${
+																		artifact.mooseReport
+																			? 'bg-emerald-100 border-emerald-300 text-emerald-800'
+																			: 'bg-amber-100 border-amber-300 text-amber-800'
+																	}`}
+																	on:click|stopPropagation={() => onAnalyze(artifact, s.startedAt)}
+																>
+																	{artifact.mooseReport ? '✓ ' : ''}{artifact.name}
+																</button>
+															{/each}
+														{/if}
+													</div>
+													<div class="w-1/2 min-w-0">
+														{#if outputAnalysable.length > 0}
+															<p
+																class="text-[10px] font-semibold uppercase tracking-wide opacity-50 mb-1"
+															>
+																Output
+															</p>
+															{#each outputAnalysable as artifact}
+																<button
+																	type="button"
+																	class={`mb-1 w-full text-left px-2 py-1 rounded border text-xs font-normal cursor-pointer hover:border-slate-400 ${
+																		artifact.mooseReport
+																			? 'bg-emerald-100 border-emerald-300 text-emerald-800'
+																			: 'bg-amber-100 border-amber-300 text-amber-800'
+																	}`}
+																	on:click|stopPropagation={() => onAnalyze(artifact, s.startedAt)}
+																>
+																	{artifact.mooseReport ? '✓ ' : ''}{artifact.name}
+																</button>
+															{/each}
+														{/if}
+													</div>
+												</div>
+											{/if}
+										{/each}
 									</td>
 								</tr>
 							{/each}
@@ -959,11 +1067,29 @@
 							</tr>
 							<tr>
 								<td>Total CO2</td>
-								<td> {totalCO2} g </td>
+								<td>
+									{#if carbontrackerLoading}
+										<span
+											class="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-[spin_2s_linear_infinite] opacity-50"
+											title="Calculating..."
+										></span>
+									{:else}
+										{totalCO2} g
+									{/if}
+								</td>
 							</tr>
 							<tr>
 								<td>Total Energy</td>
-								<td> {totalEnergy} kWh </td>
+								<td>
+									{#if carbontrackerLoading}
+										<span
+											class="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-[spin_2s_linear_infinite] opacity-50"
+											title="Calculating..."
+										></span>
+									{:else}
+										{totalEnergy} kWh
+									{/if}
+								</td>
 							</tr>
 						</tbody>
 					</table>
@@ -1125,7 +1251,6 @@
 		z-index: 50;
 		border: none;
 		padding: 0;
-		background-color: rgba(0, 0, 0, 0.5);
 	}
 	.moose-modal {
 		background-color: white;
@@ -1144,6 +1269,9 @@
 		align-items: center;
 		justify-content: space-between;
 		margin-bottom: 1rem;
+	}
+	.moose-modal-header h2 {
+		color: #111827;
 	}
 	.moose-modal-actions {
 		display: flex;
@@ -1239,15 +1367,15 @@
 	}
 	.table.table-interactive th.output-col,
 	.table.table-interactive td.output-col {
-		width: 12%;
-		min-width: 8ch;
-		max-width: 18ch;
-	}
-	.table.table-interactive th:nth-child(9),
-	.table.table-interactive td:nth-child(9) {
 		width: 10%;
-		min-width: 7ch;
-		max-width: 14ch;
+		min-width: 8ch;
+		max-width: 16ch;
+	}
+	.table.table-interactive th.data-analysis-col,
+	.table.table-interactive td.data-analysis-col {
+		width: 22%;
+		min-width: 14ch;
+		max-width: 28ch;
 	}
 
 	/* Make the small Resource/Metrics table use the full card width with two balanced columns */

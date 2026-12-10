@@ -1,16 +1,15 @@
 import { format } from 'date-fns';
 import { filesize } from 'filesize';
 import { get } from 'svelte/store';
-import getDryRunNoLogsMetricsQuery from '$queries/get_dry_run_all_metrics_no_logs';
-import { requestGraphQLClient } from '$lib/graphqlUtils';
+import getDryRunNoLogsMetricsQuery from '$queries/get-dry-run-all-metrics-no-logs';
+import { requestGraphQLClient } from '$lib/graphql-utils';
 import type { DryRunMetrics, MetricsWithTimeStamps } from '$typesdefinitions';
 import { goto } from '$app/navigation';
 import { selectedProject } from '$stores/stores';
-// import { displayAlert } from './alerts-utils';
 
 const datefmt = 'yyyy-MM-dd HH:mm:ss';
 
-function truncateString(word: string, maxLength: number): string {
+export function truncateString(word: string, maxLength: number): string {
 	if (word.length > maxLength) {
 		return `${word.slice(0, maxLength)}..`;
 	}
@@ -123,15 +122,16 @@ function findMax(input: number[]): number {
 }
 
 function cumulativeToCurrent(
-	inputData: { timestamp: number; value: number }[]
+	inputData: { timestamp: number; value: number }[],
+	skipZeros = false
 ): { timestamp: number; value: number }[] {
 	let previousValue = 0;
 	const current: { timestamp: number; value: number }[] = [];
 	inputData.forEach((entry) => {
 		const updatedValue = entry.value - previousValue;
-		if (updatedValue) {
+		if (!skipZeros || updatedValue) {
 			previousValue = entry.value;
-			current.push({ timestamp: entry.timestamp, value: updatedValue });
+			current.push({ timestamp: entry.timestamp, value: Math.max(0, updatedValue) });
 		}
 	});
 	return current;
@@ -202,7 +202,8 @@ export async function getMetricsUsageUtils(metrics: DryRunMetrics[]): Promise<{
 				}
 				// HOTFIX (a.k.a. hack) to display absolute CPU usage instead of cumulative usage in seconds
 				const cpuCurrent: { timestamp: number; value: number }[] = cumulativeToCurrent(
-					node.metrics.cpuUsageSecondsTotal
+					node.metrics.cpuUsageSecondsTotal,
+					true
 				);
 
 				currentCpuData[node.displayName] = changeResourceFormat(

@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { getModalStore, ProgressBar } from '@skeletonlabs/skeleton';
 	import type { ModalSettings } from '@skeletonlabs/skeleton';
-	import allCredentialsQuery from '../../queries/get_all_credentials.js';
-	import deleteCredentialMutation from '../../queries/delete_credential.js';
+	import allCredentialsQuery from '../../queries/get-all-credentials.js';
+	import deleteCredentialMutation from '../../queries/delete-credential.js';
 	import type { DockerRegistryCredential } from '../../types.js';
 	import { credentialsList, selectedCredential } from '../../stores/stores.js';
-	import { requestGraphQLClient } from '$lib/graphqlUtils';
+	import { requestGraphQLClient } from '$lib/graphql-utils.js';
 	import { goto } from '$app/navigation';
 
 	const modalStore = getModalStore();
@@ -40,7 +40,8 @@
 				checkboxes[element.name] = false;
 			});
 		})
-		.catch(() => {
+		.catch((error) => {
+			console.error('Error loading credentials:', error);
 			$credentialsList = undefined;
 		});
 
@@ -54,17 +55,21 @@
 				return requestGraphQLClient(deleteCredentialMutation, variables);
 			});
 
-		// wait for all promises to resolve
-		await Promise.all(deletePromises);
-		// reset checkboxes
-		$credentialsList?.forEach((element) => {
-			checkboxes[element.name] = false;
-		});
-		const newcredentialsPromise: { dockerRegistryCredentials: DockerRegistryCredential[] } =
-			await requestGraphQLClient(allCredentialsQuery);
-		// Update credentialsList
-		credentialsList.set(newcredentialsPromise.dockerRegistryCredentials);
-		reactiveCredentialsList = $credentialsList;
+		try {
+			// wait for all promises to resolve
+			await Promise.all(deletePromises);
+			// reset checkboxes
+			$credentialsList?.forEach((element) => {
+				checkboxes[element.name] = false;
+			});
+			const newcredentialsPromise: { dockerRegistryCredentials: DockerRegistryCredential[] } =
+				await requestGraphQLClient(allCredentialsQuery);
+			// Update credentialsList
+			credentialsList.set(newcredentialsPromise.dockerRegistryCredentials);
+			reactiveCredentialsList = $credentialsList;
+		} catch (error) {
+			console.error('Failed to delete credential(s):', error);
+		}
 	}
 
 	// to disable onclick propogation for checkbox input
@@ -86,16 +91,12 @@
 		{#await credentialsPromise}
 			<p style="font-size:20px;">Loading credentials...</p>
 			<ProgressBar />
-		{:then credentialsList}
+		{:then}
 			<h1>Secrets</h1>
 			<div class="flex flex-row justify-end p-5 space-x-1">
 				<div>
 					<!-- eslint-disable-next-line @typescript-eslint/explicit-function-return-type -->
-					<button
-						type="button"
-						class="btn btn-sm variant-filled"
-						on:click={() => onSubmitNewSecret()}
-					>
+					<button type="button" class="btn btn-sm variant-filled" on:click={onSubmitNewSecret}>
 						<span>Create</span>
 					</button>
 				</div>
@@ -104,7 +105,7 @@
 					<button
 						type="button"
 						class="btn btn-sm variant-filled-warning"
-						on:click={() => onDeleteSelected()}
+						on:click={onDeleteSelected}
 					>
 						<span>Delete</span>
 					</button>

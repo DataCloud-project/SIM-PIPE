@@ -23,7 +23,7 @@ async function getOauth2IssuerPublicKey(): Promise<KeyObject> {
     throw new Error('No public key found');
   }
   const pem = `-----BEGIN PUBLIC KEY-----\r\n${publicKey}\r\n-----END PUBLIC KEY-----`;
-  return crypto.createPublicKey({ key: pem, format: 'pem', type: 'pkcs1' });
+  return crypto.createPublicKey({ key: pem, format: 'pem', type: 'spki' });
 }
 
 const oauth2IssuerPublicKeyCache = new ExpiryMap(authenticationExpiryTimeout);
@@ -40,9 +40,26 @@ export type Auth = {
 
 async function jwtVerifyOauth2IssuerToken(jwt: string): Promise<Auth> {
   const publicKey = await getOauth2IssuerPublicKeyWithCache();
-  const { payload } = await jwtVerify(jwt, publicKey);
+  let payload;
+  try {
+    // clockTolerance: 60s covers minor clock drift between the K8s pod and the
+    // host-resident Keycloak process, and races between token refresh and request arrival.
+    const result = await jwtVerify(jwt, publicKey, { clockTolerance: 60 });
+    payload = result.payload;
+  } catch (verifyError) {
+    // eslint-disable-next-line no-console
+    console.error('[auth] jwtVerify failed:', verifyError instanceof Error ? verifyError.message : verifyError);
+    throw verifyError;
+  }
   if (!payload || typeof payload.sub !== 'string' || typeof payload.preferred_username !== 'string'
     || typeof payload.iat !== 'number' || typeof payload.exp !== 'number') {
+    // eslint-disable-next-line no-console
+    console.error('[auth] Invalid token payload:', JSON.stringify({
+      sub: typeof payload?.sub,
+      preferred_username: typeof payload?.preferred_username,
+      iat: typeof payload?.iat,
+      exp: typeof payload?.exp,
+    }));
     throw new Error('Invalid token');
   }
 
@@ -75,13 +92,15 @@ async function hybridAuthJwtMiddlewareAsync(
 
   // We allow anonymous access to the API
   if (!authHeader) {
+    // eslint-disable-next-line no-console
+    console.log('[auth] No authorization header, proceeding as anonymous');
     next();
     return;
   }
 
   // If it's not a bearer token
   if (!authHeader.startsWith('Bearer ')) {
-    response.sendStatus(401);
+    response.status(401).json({ errors: [{ message: 'Unauthorized', extensions: { code: 'UNAUTHENTICATED' } }] });
     return;
   }
 
@@ -93,7 +112,7 @@ async function hybridAuthJwtMiddlewareAsync(
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error(error);
-    response.sendStatus(401);
+    response.status(401).json({ errors: [{ message: 'Unauthorized', extensions: { code: 'UNAUTHENTICATED' } }] });
     return;
   }
 

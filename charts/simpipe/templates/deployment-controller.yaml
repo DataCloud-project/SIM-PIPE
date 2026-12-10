@@ -28,7 +28,15 @@ spec:
       containers:
         - name: {{ .Chart.Name }}
           securityContext:
-            {{- toYaml .Values.controller.securityContext | nindent 12 }}
+            {{- if .Values.controller.virtualization.enabled }}
+            privileged: true
+            capabilities:
+              add: ["NET_ADMIN", "NET_RAW"]
+            {{- else }}
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            {{- end }}
           image: "{{ .Values.controller.image.repository }}:{{ .Values.controller.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.controller.image.pullPolicy }}
           env:
@@ -42,12 +50,14 @@ spec:
                 secretKeyRef:
                   name: {{ include "simpipeController.fullname" . }}
                   key: minioSecretKey
-            - name: JWT_DEV_MODE
-              value: "true"
+            {{- if .Values.controller.keycloak.oauth2IssuerEndpoint }}
+            - name: OAUTH2_ISSUER_ENDPOINT
+              value: {{ .Values.controller.keycloak.oauth2IssuerEndpoint | quote }}
+            {{- end }}
             - name: MINIO_PUBLIC_URL
               value: {{ .Values.controller.minio.publicUrl | quote }}
             - name: MINIO_INTERNAL_URL
-              value: {{ .Values.controller.minio.internalUrl | quote }}
+              value: {{ tpl .Values.controller.minio.internalUrl . | quote }}
             - name: MINIO_BUCKET_NAME
               value: {{ .Values.controller.minio.bucketName | quote }}
             - name: MINIO_REGION
@@ -74,8 +84,32 @@ spec:
                   name: simpipe-openrouter-api
                   key: OPENROUTER_API_KEY
                   optional: true
+            - name: INLUMEN_CLIENT_ID
+              value: {{ .Values.controller.inlumen.clientId | default "" | quote }}
+            - name: INLUMEN_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: simpipe-inlumen
+                  key: INLUMEN_CLIENT_SECRET
+                  optional: true
+            - name: INLUMEN_ENDPOINT
+              value: {{ .Values.controller.inlumen.endpoint | default "http://localhost:5002" | quote }}
+            - name: INLUMEN_LLM_PROVIDER
+              value: {{ .Values.controller.inlumen.llmProvider | default "" | quote }}
+            - name: INLUMEN_LLM_MODEL
+              value: {{ .Values.controller.inlumen.llmModel | default "" | quote }}
+            - name: INLUMEN_LLM_BASE_URL
+              value: {{ .Values.controller.inlumen.llmBaseUrl | default "" | quote }}
+            - name: INLUMEN_LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: simpipe-inlumen-llm
+                  key: INLUMEN_LLM_API_KEY
+                  optional: true
             - name: NODE_ENV
               value: development
+            - name: VIRTUALIZATION_ENABLED
+              value: {{ .Values.controller.virtualization.enabled | quote }}
           ports:
             - name: http
               containerPort: {{ .Values.controller.service.port }}
@@ -90,10 +124,35 @@ spec:
               port: http
           resources:
             {{- toYaml .Values.controller.resources | nindent 12 }}
+          {{- if .Values.controller.virtualization.enabled }}
           volumeMounts:
-            {{- toYaml .Values.controller.volumeMounts | nindent 12 }}
+            - name: host-tmp-vm
+              mountPath: /host-tmp-vm
+            - name: kvm
+              mountPath: /dev/kvm
+            - name: dev-net-tun
+              mountPath: /dev/net/tun
+            - name: host-proc
+              mountPath: /host/proc
+              readOnly: true
+          {{- end }}
+      {{- if .Values.controller.virtualization.enabled }}
       volumes:
-        {{- toYaml .Values.controller.volumes | nindent 8 }}
+        - name: host-tmp-vm
+          hostPath:
+            path: /tmp/vm-files
+            type: DirectoryOrCreate
+        - name: kvm
+          hostPath:
+            path: /dev/kvm
+        - name: dev-net-tun
+          hostPath:
+            path: /dev/net/tun
+        - name: host-proc
+          hostPath:
+            path: /proc
+            type: Directory
+      {{- end }}
       {{- with .Values.controller.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

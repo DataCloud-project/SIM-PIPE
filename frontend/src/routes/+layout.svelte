@@ -21,8 +21,6 @@
 	} from '@skeletonlabs/skeleton';
 	import type { ModalComponent } from '@skeletonlabs/skeleton';
 	import { page } from '$app/stores';
-	import * as config from '../lib/config';
-	import { browser } from '$app/environment';
 
 	initializeStores();
 
@@ -32,6 +30,7 @@
 	import SubmitNewResourceModal from '../modals/submit-new-resource-modal.svelte';
 	import SubmitNewDryRunModal from '../modals/submit-new-dry-run-modal.svelte';
 	import SubmitNewSecretModal from '../modals/submit-new-secret-modal.svelte';
+	import ErrorDetailModal from '../modals/error-detail-modal.svelte';
 
 	const modalRegistry: Record<string, ModalComponent> = {
 		// Set a unique modal ID, then pass the component reference
@@ -40,40 +39,11 @@
 		createNewProjectModal: { ref: SubmitNewProjectModal },
 		createNewResourceModal: { ref: SubmitNewResourceModal },
 		submitNewDryRunModal: { ref: SubmitNewDryRunModal },
-		submitNewSecretModal: { ref: SubmitNewSecretModal }
+		submitNewSecretModal: { ref: SubmitNewSecretModal },
+		errorDetailModal: { ref: ErrorDetailModal }
 	};
 
 	storeHighlightJs.set(hljs);
-
-	function generateServiceUrl(): string {
-		if (!browser) {
-			return '';
-		}
-
-		const serviceUrlFromConfig = config.SFTPGO_URL;
-
-		// Case 1: If the URL is specified in the config, use it.
-		if (serviceUrlFromConfig !== undefined) {
-			return serviceUrlFromConfig;
-		}
-
-		// Case 2: If it's localhost
-		const localhostMatch = window.location.host.match(/^(localhost|127\.0\.0\.\d+|::1)(:\d+)?$/);
-		if (localhostMatch) {
-			return 'http://localhost:8083';
-		}
-
-		// Case 3: If the URL is a dns and uses the default port (443)
-		const url = new URL(window.location.href);
-		if (url.port === '' || url.port === '443') {
-			const domainParts = url.hostname.split('.');
-			const deepestSubdomain = domainParts[0];
-			return `https://${deepestSubdomain}-sftpgo.${domainParts.slice(1).join('.')}`;
-		}
-
-		// Case 4: Otherwise, current url /sftgo
-		return `${window.location.origin}/sftgo`;
-	}
 </script>
 
 <Modal components={modalRegistry} />
@@ -143,7 +113,7 @@
 					<div>API tokens</div>
 				</div>
 			</AppRailAnchor>
-			<!-- new section for managing resources for emulation -->
+			<!-- new section for managing resources for virtualization -->
 			<AppRailAnchor
 				label="Emulated ndoes"
 				href="/resources"

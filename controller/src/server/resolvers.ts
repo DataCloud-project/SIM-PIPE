@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { get } from 'node:http';
+import { createRequire } from 'node:module';
 
+import {
+  parseCarbontrackerAnnotation,
+  storeCarbontrackerAnnotation,
+} from '../argo/carbontracker-annotation.js';
 import {
   assertDryRunNodeHasWorkflow,
   convertArgoWorkflowNode,
@@ -17,13 +21,16 @@ import {
   workflowTemplatesForProject,
 } from '../argo/workflow-template.js';
 import fetchCarbontrackerData from '../carbontracker/carbontracker.js';
+import { inlumenEndpoint, inlumenLlmProvider, inlumenLlmModel, inlumenLlmBaseUrl, inlumenLlmApiKey } from '../config.js';
 import {
   aggregatedNodesMetrics,
   computeScalingLaws,
   extrapolateFromScalingLaws,
 } from '../curve_fitting/dry-run-data.js';
 import cpuCoresData from '../hardwaremetrics/hardwaremetrics.js';
-import { getApiTokenStates, updateApiTokenSecrets } from '../k8s/api-tokens.js';
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+import { getInlumenAccessToken } from '../inlumen/inlumen-token.js';
+import { getApiTokenStates, getApiTokenSecrets, updateApiTokenSecrets } from '../k8s/api-tokens.js';
 import assignArgoWorkflowToProject from '../k8s/assign-argoworkflow-to-project.js';
 import {
   createDockerRegistryCredential,
@@ -49,18 +56,25 @@ import {
   createBucket,
   deleteBucket,
   deleteObjects,
+  getBucketUserTag,
   getMooseReportForArtifact,
   getObjectMetadata,
   getObjectSize,
   listAllBuckets,
   listAllObjects,
+  objectExists,
+  setBucketUserTag,
   setMooseReportForArtifact,
 } from '../minio/minio.js';
 import { getMooseAnalysis } from '../moose/moose.js';
 import { assertPrometheusIsHealthy } from '../prometheus/prometheus.js';
 import queryPrometheusResolver from '../prometheus/query-prometheus-resolver.js';
 import { NotFoundError, PingError } from './apollo-errors.js';
-import {
+import type { ArgoWorkflow, ArgoWorkflowTemplate } from '../argo/argo-client.js';
+import type ArgoWorkflowClient from '../argo/argo-client.js';
+import type K8sClient from '../k8s/k8s-client.js';
+import type { ArtifactItem } from '../minio/minio.js';
+import type {
   Artifact,
   DryRun,
   DryRunNode,
@@ -70,6 +84,7 @@ import {
   DryRunNodePod, DryRunNodePodLogArgs as DryRunNodePodLogArguments,
   Mutation,
   MutationAssignDryRunToProjectArgs as MutationAssignDryRunToProjectArguments,
+  MutationCleanupStaleResourceArgs as MutationCleanupStaleResourceArguments,
   MutationComputeUploadPresignedUrlArgs as MutationComputeUploadPresignedUrlArguments,
   MutationCreateBucketArgs as MutationCreateBucketArguments,
   MutationCreateDockerRegistryCredentialArgs as MutationCreateDockerRegistryCredentialArguments,
@@ -81,7 +96,6 @@ import {
   MutationDeleteDockerRegistryCredentialArgs as MutationDeleteDockerRegistryCredentialArguments,
   MutationDeleteDryRunArgs as MutationDeleteDryRunArguments,
   MutationDeleteProjectArgs as MutationDeleteProjectArguments,
-  MutationCleanupStaleResourceArgs as MutationCleanupStaleResourceArguments,
   MutationDeleteResourceArgs as MutationDeleteResourceArguments,
   MutationDeleteWorkflowTemplateArgs as MutationDeleteWorkflowTemplateArguments,
   MutationRenameProjectArgs as MutationRenameProjectArguments,
@@ -92,6 +106,7 @@ import {
   MutationSetMooseReportArgs as MutationSetMooseReportArguments,
   MutationShutdownResourceArgs as MutationShutdownResourceArguments,
   MutationStopDryRunArgs as MutationStopDryRunArguments,
+  MutationStoreCarbontrackerDataArgs as MutationStoreCarbontrackerDataArguments,
   MutationSuspendDryRunArgs as MutationSuspendDryRunArguments,
   MutationUpdateApiTokensArgs as MutationUpdateApiTokensArguments,
   MutationUpdateDockerRegistryCredentialArgs as MutationUpdateDockerRegistryCredentialArguments,
@@ -114,10 +129,10 @@ import {
   QueryWorkflowTemplateArgs as QueryWorkflowTemplateArguments,
   WorkflowTemplate,
 } from './schema.js';
-import type { ArgoWorkflow, ArgoWorkflowTemplate } from '../argo/argo-client.js';
-import type ArgoWorkflowClient from '../argo/argo-client.js';
-import type K8sClient from '../k8s/k8s-client.js';
-import type { ArtifactItem } from '../minio/minio.js';
+
+// temporary - will remove when removing inlUMEN placeholder
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+const requireJson = createRequire(import.meta.url);
 
 interface ContextUser {
   sub: string
@@ -142,13 +157,6 @@ class NotAllowedError extends Error {
     this.name = 'NotAllowedError';
   }
 }
-
-// Create an assertion method for TypeScript that check that user is defined
-/* function assertAuthenticated(context: Context): asserts context is AuthenticatedContext {
-  if (context.user === undefined) {
-    throw new Error('🎌 User is not defined');
-  }
-} */
 
 function isValidFilePath(key: string): boolean {
   return /^[\w-/.]+$/i.test(key);
@@ -226,7 +234,9 @@ const resolvers = {
       return await getDryRun(dryRunId, argoClient);
     },
     dryRunsForNode: async (_p: EmptyParent,
-      arguments_: { nodeName: string }, context: AuthenticatedContext) => dryRunsForNode(arguments_.nodeName, context.argoClient),
+      arguments_: { nodeName: string },
+      context: AuthenticatedContext) => dryRunsForNode(arguments_.nodeName,
+      context.argoClient),
     async workflowTemplate(
       _p: EmptyParent, arguments_: QueryWorkflowTemplateArguments, context: AuthenticatedContext,
     ): Promise<Query['workflowTemplate']> {
@@ -236,13 +246,23 @@ const resolvers = {
       return await getWorkflowTemplate(name, argoClient, sub);
     },
     async buckets(
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      _p: EmptyParent, _a: EmptyArguments,
+      _p: EmptyParent, _a: EmptyArguments, context: AuthenticatedContext,
     ): Promise<Query['buckets']> {
-      const buckets = await listAllBuckets();
-      return buckets.map(({ name }) => ({
-        name,
-      }));
+      const { user } = context;
+      const { sub } = user;
+      const allBuckets = await listAllBuckets();
+      // System buckets are visible to all authenticated users (their contents are
+      // filtered per-user in the `artifacts` resolver).
+      const systemBuckets = new Set(['artifacts', 'logs', 'registry']);
+      const results = await Promise.all(
+        allBuckets.map(async ({ name }) => {
+          if (systemBuckets.has(name)) return { name };
+          // User-created buckets are only visible to their owner.
+          const owner = await getBucketUserTag(name);
+          return owner === sub ? { name } : null;
+        }),
+      );
+      return results.filter((b): b is { name: string } => b !== null);
     },
     async resources(
       _p: EmptyParent, _a: EmptyArguments, context: AuthenticatedContext,
@@ -265,24 +285,54 @@ const resolvers = {
       return returnobject;
     },
     async artifacts(
-      _p: EmptyParent, arguments_: QueryArtifactsArguments,
+      _p: EmptyParent, arguments_: QueryArtifactsArguments, context: AuthenticatedContext,
     ): Promise<Query['artifacts']> {
       const { bucketName } = arguments_;
-      // console.log(bucketName);
+      const {
+        user, argoClient, k8sClient, k8sNamespace,
+      } = context;
+      const { sub } = user;
+      const systemBuckets = new Set(['artifacts', 'logs', 'registry']);
+      const isSystemBucket = !bucketName || systemBuckets.has(bucketName);
       let objects: ArtifactItem[];
-      // eslint-disable-next-line unicorn/prefer-ternary
-      if (bucketName) {
-        objects = await listAllObjects(bucketName);
+      if (isSystemBucket) {
+        // For system buckets, only return artifacts that belong to the requesting
+        // user's dry runs. Argo stores artifacts at <workflow-name>/... so we
+        // filter by the set of dry-run IDs (= Argo workflow names) owned by the user.
+        const userProjects = await projects(k8sClient, k8sNamespace, sub);
+        const dryRunArrays = await Promise.all(
+          userProjects.map((project) => dryRunsForProject(project.id, argoClient)),
+        );
+        const userDryRunIds = new Set(dryRunArrays.flat().map((dr) => dr.id));
+        const allObjects = await listAllObjects(bucketName || undefined);
+        objects = allObjects.filter(
+          ({ name }) => name !== undefined
+            && (
+              [...userDryRunIds].some((id) => (name).startsWith(`${id}/`))
+              || (name).startsWith(`${sub}/`)
+            ),
+        );
       } else {
-        objects = await listAllObjects(); // will use default bucket
+        // For user-created buckets, verify the requesting user is the owner.
+        const owner = await getBucketUserTag(bucketName);
+        if (owner !== sub) {
+          throw new NotAllowedError('Access denied to this bucket');
+        }
+        objects = await listAllObjects(bucketName);
       }
+      const effectiveBucketName = bucketName || undefined;
+      const subPrefix = `${sub}/`;
       return objects
-        .filter(({ name }) => name !== undefined)
+        .filter((o): o is ArtifactItem & { name: string } => o.name !== undefined)
         .map(({ name, size }) => ({
-          name: name as string,
-          key: name as string,
+          // Strip the user-sub prefix from the display name so that files uploaded
+          // directly by the user appear as "sample1.txt" rather than
+          // "<uuid>/sample1.txt". The full MinIO key is preserved in `key` so that
+          // download presigned URLs and deletes continue to work.
+          name: isSystemBucket && name.startsWith(subPrefix) ? name.slice(subPrefix.length) : name,
+          key: name,
           size,
-          bucketName,
+          bucketName: effectiveBucketName,
         }));
     },
     async hardwaremetrics(
@@ -295,16 +345,15 @@ const resolvers = {
       return hardwaremetrics;
     },
     async getAggregatedNodesMetrics(
-      _p: EmptyParent, arguments_: QueryGetAggregatedNodesMetricsArguments, context: AuthenticatedContext,
+      _p: EmptyParent, arguments_: QueryGetAggregatedNodesMetricsArguments,
+      context: AuthenticatedContext,
     ): Promise<Query['getAggregatedNodesMetrics']> {
-      const containerName = 'main';
-      let aggregateMethod = 'average'; // default
-      if (arguments_.aggregateMethod) {
-        aggregateMethod = arguments_.aggregateMethod;
-      }
-      const dryRynIds: string[] = arguments_.dryRunIds as string[];
-      const nodesAggregatedNodeMetrics = await aggregatedNodesMetrics(dryRynIds, containerName, context.argoClient, aggregateMethod);
-      return nodesAggregatedNodeMetrics;
+      return aggregatedNodesMetrics(
+        arguments_.dryRunIds as string[],
+        'main',
+        context.argoClient,
+        arguments_.aggregateMethod || 'average',
+      );
     },
     async computeScalingLawsFromNodesMetrics(
       _p: EmptyParent,
@@ -312,30 +361,19 @@ const resolvers = {
       context: AuthenticatedContext,
     ): Promise<Query['computeScalingLawsFromNodesMetrics']> {
       const {
-        nodesAggregatedNodeMetrics, dryRunIds, aggregateMethod, regressionMethod,
+        nodesAggregatedNodeMetrics, dryRunIds, aggregateMethod, regressionMethod, data_x,
       } = arguments_;
-      const containerName = 'main';
       const aggregateMethodUsed = aggregateMethod || 'average';
       const regressionMethodUsed = regressionMethod || 'linear';
 
-      let scalingLaws: NodesScalingLaws[] = [];
-
-      // TODO: This is a bit of a mess, we should probably refactor this
-
       if (dryRunIds && !nodesAggregatedNodeMetrics) {
-        const dryRunIds: string[] = arguments_.dryRunIds as string[];
-        const data_x: number[] = arguments_.data_x as number[];
-        const nodesAggregatedNodeMetrics = await aggregatedNodesMetrics(dryRunIds, containerName, context.argoClient, aggregateMethodUsed);
-        scalingLaws = await computeScalingLaws(nodesAggregatedNodeMetrics, data_x, regressionMethodUsed);
-      } else if (!dryRunIds && nodesAggregatedNodeMetrics) {
-        const nodesAggregatedNodeMetrics = arguments_.nodesAggregatedNodeMetrics as NodesAggregatedNodeMetrics[];
-        const data_x: number[] = arguments_.data_x as number[];
-        scalingLaws = await computeScalingLaws(nodesAggregatedNodeMetrics, data_x, regressionMethodUsed);
-      } else {
-        throw new Error('Provide either dryRunIds or nodesAggregatedNodeMetrics, and data_x.');
+        const metrics = await aggregatedNodesMetrics(dryRunIds as string[], 'main', context.argoClient, aggregateMethodUsed);
+        return computeScalingLaws(metrics, data_x as number[], regressionMethodUsed);
       }
-
-      return scalingLaws;
+      if (!dryRunIds && nodesAggregatedNodeMetrics) {
+        return computeScalingLaws(nodesAggregatedNodeMetrics as NodesAggregatedNodeMetrics[], data_x as number[], regressionMethodUsed);
+      }
+      throw new Error('Provide either dryRunIds or nodesAggregatedNodeMetrics, and data_x.');
     },
     async predictScaling(
       _p: EmptyParent,
@@ -343,35 +381,29 @@ const resolvers = {
       context: AuthenticatedContext,
     ): Promise<Query['predictScaling']> {
       const {
-        nodesAggregatedNodeMetrics, dryRunIds, aggregateMethod, regressionMethod, data_x_to_predict,
+        // eslint-disable-next-line @typescript-eslint/naming-convention
+        nodesAggregatedNodeMetrics, dryRunIds, aggregateMethod,
+        regressionMethod, data_x_to_predict: dataXToPredict, data_x: dataX,
       } = arguments_;
-      const containerName = 'main';
       const aggregateMethodUsed = aggregateMethod || 'average';
       const regressionMethodUsed = regressionMethod || 'linear';
 
-      let scalingLaws: NodesScalingLaws[] = [];
-
-      // TODO: This is a bit of a mess, we should probably refactor this
-
+      let scalingLaws: NodesScalingLaws[];
       if (dryRunIds && !nodesAggregatedNodeMetrics) {
-        const dryRunIds: string[] = arguments_.dryRunIds as string[];
-        const data_x: number[] = arguments_.data_x as number[];
-        const nodesAggregatedNodeMetrics = await aggregatedNodesMetrics(dryRunIds, containerName, context.argoClient, aggregateMethodUsed);
-        scalingLaws = await computeScalingLaws(nodesAggregatedNodeMetrics, data_x, regressionMethodUsed);
+        const metrics = await aggregatedNodesMetrics(dryRunIds as string[], 'main', context.argoClient, aggregateMethodUsed);
+        scalingLaws = await computeScalingLaws(metrics, dataX as number[], regressionMethodUsed);
       } else if (!dryRunIds && nodesAggregatedNodeMetrics) {
-        const nodesAggregatedNodeMetrics = arguments_.nodesAggregatedNodeMetrics as NodesAggregatedNodeMetrics[];
-        const data_x: number[] = arguments_.data_x as number[];
-        scalingLaws = await computeScalingLaws(nodesAggregatedNodeMetrics, data_x, regressionMethodUsed);
+        scalingLaws = await computeScalingLaws(nodesAggregatedNodeMetrics as NodesAggregatedNodeMetrics[], dataX as number[], regressionMethodUsed);
       } else {
         throw new Error('Provide either dryRunIds or nodesAggregatedNodeMetrics, and data_x.');
       }
 
-      const scalingPredictions = await extrapolateFromScalingLaws(scalingLaws, data_x_to_predict);
-      return scalingPredictions;
+      return extrapolateFromScalingLaws(scalingLaws, dataXToPredict);
     },
     async fetchCarbontrackerData(
       _p: EmptyParent,
       arguments_: QueryFetchCarbontrackerDataArguments,
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
       _context: AuthenticatedContext,
     ): Promise<Query['fetchCarbontrackerData']> {
       const { input } = arguments_;
@@ -381,9 +413,48 @@ const resolvers = {
     async getMooseAnalysis(
       _p: EmptyParent,
       arguments_: QueryGetMooseAnalysisArguments,
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
       _context: AuthenticatedContext,
     ): Promise<Query['getMooseAnalysis']> {
       return await getMooseAnalysis(arguments_);
+    },
+    async inlumenPipelines(
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      _p: EmptyParent,
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      _a: EmptyArguments,
+      context: AuthenticatedContext,
+    ): Promise<Query['inlumenPipelines']> {
+      if (!inlumenLlmProvider || !inlumenLlmModel || !inlumenLlmBaseUrl) {
+        return JSON.stringify({ versions: [] });
+      }
+      // Prefer API key from K8s secret; fall back to env var
+      const secrets = await getApiTokenSecrets(context.k8sClient, context.k8sNamespace);
+      const apiKey = (secrets.inlumenLlmApiKey.trim() || inlumenLlmApiKey).trim();
+      if (!apiKey) {
+        return JSON.stringify({ versions: [] });
+      }
+      const token = await getInlumenAccessToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const llmConfig = {
+        provider: inlumenLlmProvider,
+        model: inlumenLlmModel,
+        base_url: inlumenLlmBaseUrl,
+        api_key: apiKey,
+      };
+      const response = await fetch(
+        `${inlumenEndpoint}/agentic_generate_version_yamls`,
+        { method: 'POST', headers, body: JSON.stringify({ llm_config: llmConfig }) },
+      );
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => '');
+        throw new Error(`inLUMEN API error: ${response.status}${errorBody ? ` — ${errorBody}` : ''}`);
+      }
+      return response.text();
+      // remove when inLUMEN placeholder is removed
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      // return JSON.stringify(requireJson('../placeholder-inlumen-output.json'));
     },
   } as Required<QueryResolvers<AuthenticatedContext, EmptyParent>>,
   Mutation: {
@@ -393,10 +464,11 @@ const resolvers = {
       context: AuthenticatedContext,
     ): Promise<Mutation['updateApiTokens']> {
       const { k8sClient, k8sNamespace } = context;
-      const { mooseApiKey, openrouterApiKey } = arguments_;
+      const { mooseApiKey, openrouterApiKey, inlumenLlmApiKey } = arguments_;
       return await updateApiTokenSecrets(k8sClient, k8sNamespace, {
         mooseApiKey: mooseApiKey ?? undefined,
         openrouterApiKey: openrouterApiKey ?? undefined,
+        inlumenLlmApiKey: inlumenLlmApiKey ?? undefined,
       });
     },
     async updateK3sClusterSecret(
@@ -415,24 +487,28 @@ const resolvers = {
       _p: EmptyParent, arguments_: MutationCreateBucketArguments, context: AuthenticatedContext,
     ): Promise<Mutation['createBucket']> {
       const { name } = arguments_;
-      // eslint-disable-next-line unicorn/prefer-ternary
+      const { user } = context;
       if (['artifacts', 'logs', 'registry'].includes(name)) {
         throw new NotAllowedError('Not allowed to create bucket with this name');
-      } else {
-        const returnedBucketName = createBucket(name);
-        return returnedBucketName;
       }
+      const returnedBucketName = await createBucket(name);
+      // Tag the bucket with the owner so listing/access can be scoped per-user.
+      await setBucketUserTag(name, user.sub);
+      return returnedBucketName;
     },
     async deleteBucket(
       _p: EmptyParent, arguments_: MutationCreateBucketArguments, context: AuthenticatedContext,
     ): Promise<Mutation['deleteBucket']> {
       const { name } = arguments_;
-      // eslint-disable-next-line unicorn/prefer-ternary
+      const { user } = context;
       if (['artifacts', 'logs', 'registry'].includes(name)) {
         throw new NotAllowedError('Not allowed to delete bucket with this name');
-      } else {
-        return deleteBucket(name);
       }
+      const owner = await getBucketUserTag(name);
+      if (owner !== user.sub) {
+        throw new NotAllowedError('Not allowed to delete a bucket you do not own');
+      }
+      return deleteBucket(name);
     },
     async createDryRun(
       _p: EmptyParent,
@@ -440,13 +516,13 @@ const resolvers = {
       context: AuthenticatedContext,
     ): Promise<Mutation['createDryRun']> {
       const { input } = arguments_;
-      const { argoWorkflow, dryRunId, projectId } = input;
+      const { argoWorkflow, dryRunId, projectId, nodeName } = input;
       const { argoClient } = context;
       return await createDryRun({
         argoWorkflow: argoWorkflow as ArgoWorkflow,
         projectId: projectId ?? undefined,
         dryRunId: dryRunId ?? undefined,
-        nodeName: input.nodeName ?? undefined,
+        nodeName: nodeName ?? undefined,
         argoClient,
       });
       // const { sub: userId } = context.user;
@@ -622,19 +698,10 @@ const resolvers = {
       _arguments: MutationComputeUploadPresignedUrlArguments,
       context: AuthenticatedContext,
     ): Promise<Mutation['computeUploadPresignedUrl']> {
-      /*
-      // TODO: I uncommented this for now due to conseqenses to uploading files using the artifact browser.
       const { sub } = context.user;
-      console.log('sub', sub);
-      // Make sure the user is a filesystem safe string
-      if (!/^[\w-]+$/i.test(sub)) {
-        throw new Error('User identifier (sub) is unsupported for files');
-      }
-      */
+      // eslint-disable-next-line prefer-const
       let { key, bucketName } = _arguments;
-      // console.log('key', key);
       if (key) {
-        // if (!/^[\w.-]+$/i.test(key)) {
         if (!isValidFilePath(key)) {
           throw new Error('Key is unsupported for files');
         }
@@ -642,10 +709,13 @@ const resolvers = {
         key = randomUUID();
       }
 
-      // const objectName = `${sub}/${key}`;
-      const objectName = key;
-      // console.log('bucketName', bucketName);
-      // console.log('objectName', objectName);
+      // For system buckets (or when no bucket is specified), scope uploaded objects
+      // under the user's sub prefix so the artifacts resolver can return them only
+      // to their owner.  User-created buckets are already isolated by ownership tag.
+      const systemBuckets = new Set(['artifacts', 'logs', 'registry']);
+      const isSystemBucket = !bucketName || systemBuckets.has(bucketName);
+      const objectName = isSystemBucket ? `${sub}/${key}` : key;
+
       if (bucketName !== null) {
         return await computePresignedPutUrl(objectName, bucketName);
       }
@@ -696,21 +766,62 @@ const resolvers = {
     async deleteArtifacts(
       _p: EmptyParent,
       arguments_: MutationDeleteArtifactsArguments,
-      _context: AuthenticatedContext,
+      context: AuthenticatedContext,
     ): Promise<Mutation['deleteArtifacts']> {
       const { bucketName, keys } = arguments_;
+      const {
+        user, argoClient, k8sClient, k8sNamespace,
+      } = context;
+      const { sub } = user;
+      const systemBuckets = new Set(['artifacts', 'logs', 'registry']);
+      if (systemBuckets.has(bucketName)) {
+        // Verify all requested keys belong to the user's dry runs.
+        const userProjects = await projects(k8sClient, k8sNamespace, sub);
+        const dryRunArrays = await Promise.all(
+          userProjects.map((project) => dryRunsForProject(project.id, argoClient)),
+        );
+        const userDryRunIds = new Set(dryRunArrays.flat().map((dr) => dr.id));
+        for (const key of keys) {
+          const ownedByUser = key.startsWith(`${sub}/`)
+            || [...userDryRunIds].some((id) => key.startsWith(`${id}/`));
+          if (!ownedByUser) {
+            throw new NotAllowedError('Access denied to one or more artifacts');
+          }
+        }
+      } else {
+        // For user-created buckets, verify ownership.
+        const owner = await getBucketUserTag(bucketName);
+        if (owner !== sub) {
+          throw new NotAllowedError('Access denied to this bucket');
+        }
+      }
       const response = await deleteObjects(keys, bucketName);
       return response;
     },
     async setMooseReport(
       _p: EmptyParent,
       arguments_: MutationSetMooseReportArguments,
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
       _context: AuthenticatedContext,
     ): Promise<Mutation['setMooseReport']> {
       const { bucketName, key, report } = arguments_;
       // bucketName is optional; if not provided, the Minio helper
       // will fall back to the default artifacts bucket.
       await setMooseReportForArtifact(key, report, bucketName ?? undefined);
+      return true;
+    },
+    async storeCarbontrackerData(
+      _p: EmptyParent,
+      arguments_: MutationStoreCarbontrackerDataArguments,
+      context: AuthenticatedContext,
+    ): Promise<Mutation['storeCarbontrackerData']> {
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+      const { dryRunId, data } = arguments_;
+      const { argoClient, k8sClient, k8sNamespace } = context;
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+      const argoWorkflow = await argoClient.getWorkflow(dryRunId);
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+      await storeCarbontrackerAnnotation(dryRunId, data, argoWorkflow, k8sClient, k8sNamespace);
       return true;
     },
   } as Required<MutationResolvers<AuthenticatedContext, EmptyParent>>,
@@ -837,6 +948,13 @@ const resolvers = {
     ): DryRunNodePod['metrics'] & { dryRunNode: DryRunNodePod } {
       return { dryRunNode };
     },
+    carbontracker(
+      dryRunNode: DryRunNodePod,
+    ): DryRunNodePod['carbontracker'] {
+      assertDryRunNodeHasWorkflow(dryRunNode);
+      const data = parseCarbontrackerAnnotation(dryRunNode.workflow);
+      return data[dryRunNode.id] ?? null;
+    },
   },
   DryRunNodeMetrics: {
     /* Verbose way of doing the resolver. */
@@ -938,8 +1056,14 @@ const resolvers = {
       }
       // The SoTW CSV is stored alongside the main artifact with a
       // fixed suffix; we expose a presigned URL for download.
+      // Guard against returning a presigned URL for a non-existent object:
+      // MinIO responds with 403 on presigned GETs for missing objects on
+      // private buckets, which surfaces as a confusing browser error.
       try {
         const sotwKey = `${key}.sotw.csv`;
+        if (!(await objectExists(sotwKey, bucketName as string))) {
+          return undefined;
+        }
         return await computePresignedGetUrl(sotwKey, bucketName as string);
       } catch (error) {
         // eslint-disable-next-line no-console
