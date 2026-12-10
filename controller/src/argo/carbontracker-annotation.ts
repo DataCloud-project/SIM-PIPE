@@ -1,14 +1,14 @@
 import type K8sClient from '../k8s/k8s-client.js';
 import type { ArgoWorkflow } from './argo-client.js';
 
-export const CARBONTRACKER_ANNOTATION = 'simpipe.sct.sintef.no/carbontracker';
+const CARBONTRACKER_ANNOTATION = 'simpipe.sct.sintef.no/carbontracker';
 
-export interface NodeCarbontrackerEntry {
+interface NodeCarbontrackerEntry {
   co2eq: number;
   energy: number;
 }
 
-export type CarbontrackerAnnotationData = Record<string, NodeCarbontrackerEntry>;
+type CarbontrackerAnnotationData = Record<string, NodeCarbontrackerEntry>;
 
 /**
  * Parses the carbontracker annotation from an Argo Workflow's metadata.
