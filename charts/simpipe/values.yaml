@@ -14,7 +14,7 @@ controller:
     #pullPolicy: IfNotPresent
     pullPolicy: Always
     # Overrides the image tag whose default is the chart appVersion.
-    tag: "0.6-rc.2"
+    tag: "0.6.0"
 
   imagePullSecrets: []
   nameOverride: ""
@@ -115,7 +115,7 @@ frontend:
     #pullPolicy: IfNotPresent
     pullPolicy: Always
     # Overrides the image tag whose default is the chart appVersion.
-    tag: "0.6-rc.2"
+    tag: "0.6.0"
 
   imagePullSecrets: []
   nameOverride: ""
